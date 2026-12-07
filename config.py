@@ -41,6 +41,8 @@ CHANNELS = {
     # ห้องที่สตาฟฟ์ใช้ตรวจใบสมัคร (ควรเป็นห้องลับ) — ถ้าไม่มี บอทจะส่งใบสมัครเข้าห้อง apps แทน
     "app_review":     ("app-review",      _int("CH_APP_REVIEW")),
     "scrims":         ("scrims",          _int("CH_SCRIMS")),
+    "schedule":       ("schedule",        _int("CH_SCHEDULE")),
+    "upcoming_matches": ("upcoming-matches", _int("CH_UPCOMING_MATCHES")),
 }
 
 # ───────────────────────── ยศ ─────────────────────────
@@ -48,6 +50,7 @@ ROLES = {
     "trialist":   ("Trialists",         _int("ROLE_TRIALIST")),
     "main_team":  ("Main Team Players", _int("ROLE_MAIN_TEAM")),
     "scrim_ping": ("Scrim Ping",        _int("ROLE_SCRIM_PING")),
+    "match_ping": ("Match Ping",        _int("ROLE_MATCH_PING")),
 }
 
 # ใครมียศที่ "ชื่อมีคำเหล่านี้" (ไม่สนตัวพิมพ์เล็ก/ใหญ่) ถือเป็นสตาฟฟ์ — แอดมินเป็นสตาฟฟ์เสมอ

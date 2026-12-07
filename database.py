@@ -72,6 +72,25 @@ CREATE TABLE IF NOT EXISTS training_rsvp (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (training_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS match_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
+    opponent TEXT NOT NULL, match_type TEXT NOT NULL, start_ts INTEGER NOT NULL,
+    game_plan TEXT NOT NULL, created_by INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'scheduled', reminder_minutes INTEGER NOT NULL DEFAULT 30,
+    reminder_sent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+    lang TEXT NOT NULL DEFAULT 'th'
+);
+CREATE TABLE IF NOT EXISTS schedule_rsvp (
+    schedule_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('ready','unavailable')),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(schedule_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS schedule_boards (
+    guild_id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_schedule_due ON match_schedules(status, start_ts, reminder_sent);
 CREATE TABLE IF NOT EXISTS user_prefs (user_id INTEGER PRIMARY KEY, lang TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS guild_prefs (guild_id INTEGER PRIMARY KEY, lang TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_events_match ON match_events(match_id);
@@ -387,6 +406,60 @@ class Database:
 
     def mark_scrim_reminded(self, sid: int) -> None:
         self._exec("UPDATE scrims SET reminder_sent = 1 WHERE id = ?", (sid,))
+
+    # ═════════════════════ MATCH SCHEDULE ═════════════════════
+    def add_schedule(self, guild_id, channel_id, opponent, match_type, start_ts, game_plan,
+                     created_by, reminder_minutes=30, lang="th") -> int:
+        return self._exec(
+            "INSERT INTO match_schedules (guild_id, channel_id, opponent, match_type, start_ts, game_plan, "
+            "created_by, reminder_minutes, created_at, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, channel_id, opponent, match_type, start_ts, game_plan, created_by,
+             reminder_minutes, _now(), lang),
+        ).lastrowid
+
+    def set_schedule_message(self, sid: int, channel_id: int, message_id: int) -> None:
+        self._exec("UPDATE match_schedules SET channel_id = ?, message_id = ? WHERE id = ?",
+                   (channel_id, message_id, sid))
+
+    def get_schedule(self, sid: int):
+        return self._one("SELECT * FROM match_schedules WHERE id = ?", (sid,))
+
+    def upcoming_schedules(self, guild_id: int, now: int, limit: int = 5):
+        return self._all("SELECT * FROM match_schedules WHERE guild_id = ? AND status = 'scheduled' "
+                         "AND start_ts >= ? ORDER BY start_ts LIMIT ?", (guild_id, now, limit))
+
+    def all_due_schedules(self, now: int):
+        return self._all("SELECT * FROM match_schedules WHERE status = 'scheduled' AND reminder_sent = 0 "
+                         "AND start_ts - reminder_minutes * 60 <= ? AND start_ts > ?",
+                         (now, now - 900))
+
+    def mark_schedule_reminded(self, sid: int) -> None:
+        self._exec("UPDATE match_schedules SET reminder_sent = 1 WHERE id = ?", (sid,))
+
+    def schedules_to_complete(self, now: int):
+        return self._all("SELECT * FROM match_schedules WHERE status = 'scheduled' AND start_ts <= ?", (now,))
+
+    def set_schedule_status(self, sid: int, status: str) -> None:
+        self._exec("UPDATE match_schedules SET status = ? WHERE id = ?", (status, sid))
+
+    def schedule_rsvps(self, sid: int):
+        return self._all("SELECT * FROM schedule_rsvp WHERE schedule_id = ? ORDER BY updated_at", (sid,))
+
+    def set_schedule_rsvp(self, sid: int, user_id: int, status: str) -> None:
+        self._exec("INSERT INTO schedule_rsvp (schedule_id, user_id, status, updated_at) VALUES (?, ?, ?, ?) "
+                   "ON CONFLICT(schedule_id, user_id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at",
+                   (sid, user_id, status, _now()))
+
+    def clear_schedule_rsvp(self, sid: int, user_id: int) -> None:
+        self._exec("DELETE FROM schedule_rsvp WHERE schedule_id = ? AND user_id = ?", (sid, user_id))
+
+    def get_schedule_board(self, guild_id: int):
+        return self._one("SELECT * FROM schedule_boards WHERE guild_id = ?", (guild_id,))
+
+    def set_schedule_board(self, guild_id: int, channel_id: int, message_id: int) -> None:
+        self._exec("INSERT INTO schedule_boards (guild_id, channel_id, message_id) VALUES (?, ?, ?) "
+                   "ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id, message_id=excluded.message_id",
+                   (guild_id, channel_id, message_id))
 
     # ═════════════════════ TRAINING ═════════════════════
     def add_training(self, guild_id, channel_id, title, start_ts, created_by, lang="th") -> int:

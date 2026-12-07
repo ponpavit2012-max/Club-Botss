@@ -94,10 +94,22 @@ async def send(
     kwargs = {"content": content, "embed": embed, "ephemeral": ephemeral}
     if view is not None:
         kwargs["view"] = view
+    # A response may be acknowledged by another callback/task between the
+    # is_done() check and send_message(). Handle that race safely.
     if interaction.response.is_done():
         await interaction.followup.send(**kwargs)
-    else:
+        return
+
+    try:
         await interaction.response.send_message(**kwargs)
+    except discord.InteractionResponded:
+        await interaction.followup.send(**kwargs)
+    except discord.HTTPException as exc:
+        # Discord API error 40060 means this interaction was already acknowledged.
+        if getattr(exc, "code", None) == 40060:
+            await interaction.followup.send(**kwargs)
+        else:
+            raise
 
 
 def can_send(channel: discord.abc.GuildChannel | None, me: discord.Member) -> bool:
