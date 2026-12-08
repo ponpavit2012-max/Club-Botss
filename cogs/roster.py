@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+import time
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -14,6 +16,7 @@ from discord.ext import commands
 from utils.guild import find_role, lang_option, send, staff_only
 from utils.i18n import bi, resolve, tx
 from utils.parsing import position_category
+from utils.tactics import attendance_text
 from utils.theme import Color, club_name, err, guild_icon, make_embed, ok, trunc, ts
 
 CATEGORY_META = [  # (key, emoji, ไทย, English)
@@ -26,7 +29,7 @@ CATEGORY_META = [  # (key, emoji, ไทย, English)
 
 
 def profile_embed(guild: discord.Guild, member: discord.Member, roster, stats: dict,
-                  lang: str = "th") -> discord.Embed:
+                  lang: str = "th", attendance: dict | None = None) -> discord.Embed:
     num = f"#{roster['number']}  " if roster and roster["number"] else ""
     lines = [member.mention]
     if roster:
@@ -49,8 +52,13 @@ def profile_embed(guild: discord.Guild, member: discord.Member, roster, stats: d
                         (tx(lang, "👑  อันดับดาวซัลโว", "👑  Scorer rank"),
                          f"#{stats['goal_rank']}" if stats["goal_rank"] else "—")):
         embed.add_field(name=name, value=f"```{value}```", inline=True)
-    embed.set_footer(text=tx(lang, "สถิตินับจากทุกแมตช์ที่บันทึกด้วย /result",
-                             "Stats come from every match logged with /result"))
+    if attendance and attendance["ready"]:
+        embed.add_field(
+            name=tx(lang, "✅  ความน่าเชื่อถือ", "✅  Reliability"),
+            value=f"```{attendance_text(attendance['rate'], attendance['ready'], attendance['noshow'], lang)}```",
+            inline=True)
+    embed.set_footer(text=tx(lang, "สถิตินับจากทุกแมตช์ที่บันทึกด้วย /result · ดูการ์ดรูปด้วย /card",
+                             "Stats come from every match logged with /result · image card: /card"))
     return embed
 
 
@@ -167,7 +175,8 @@ class Roster(commands.Cog):
                             lang: str):
         roster = self.db.get_roster_member(interaction.guild_id, member.id)
         stats = self.db.player_stats(interaction.guild_id, member.id)
-        await send(interaction, embed=profile_embed(interaction.guild, member, roster, stats, lang),
+        att = self.db.player_attendance(interaction.guild_id, member.id, int(time.time()))
+        await send(interaction, embed=profile_embed(interaction.guild, member, roster, stats, lang, att),
                    ephemeral=ephemeral)
 
 

@@ -24,9 +24,15 @@ EXTENSIONS = [
     "cogs.results",
     "cogs.tryouts",
     "cogs.scrims",
-    "cogs.schedule",
     "cogs.training",
     "cogs.roster",
+    "cogs.schedule",
+    "cogs.tryout_schedule",
+    "cogs.tactic",
+    "cogs.cards",
+    "cogs.vote",
+    "cogs.stats",
+    "cogs.admin",
     "cogs.general",
 ]
 

@@ -132,3 +132,51 @@ def lang_option(func):
     คำสั่งต้องมีพารามิเตอร์ `language: Optional[app_commands.Choice[str]] = None` เป็นตัวสุดท้าย"""
     func = app_commands.describe(language="🌐 ภาษาที่ใช้ตอบ / Response language")(func)
     return app_commands.choices(language=LANG_CHOICES)(func)
+
+
+# ───────────────────────── Ticket / สตาฟฟ์ / log ─────────────────────────
+def find_category(guild: discord.Guild) -> discord.CategoryChannel | None:
+    """หมวดสำหรับห้องใบสมัครส่วนตัว: ID → ชื่อมีคำว่า 'tickets' → หมวดเดียวกับห้อง tryouts"""
+    if config.TICKET_CATEGORY_ID:
+        cat = guild.get_channel(config.TICKET_CATEGORY_ID)
+        if isinstance(cat, discord.CategoryChannel):
+            return cat
+    for cat in guild.categories:
+        if config.TICKET_CATEGORY in _norm_channel(cat.name):
+            return cat
+    tryouts = find_channel(guild, "tryouts")
+    return tryouts.category if tryouts else None
+
+
+def staff_roles(guild: discord.Guild) -> list[discord.Role]:
+    """ยศสตาฟฟ์ทั้งหมด (ชื่อมีคำใน STAFF_ROLES หรือมีสิทธิ์ Administrator)"""
+    return [r for r in guild.roles
+            if not r.is_default() and (r.permissions.administrator
+                                       or any(kw in r.name.lower() for kw in config.STAFF_ROLE_KEYWORDS))]
+
+
+def slugify(name: str, fallback: str = "player") -> str:
+    """ชื่อห้อง Discord: ตัวพิมพ์เล็ก ตัวเลข ไทย ขีด/ขีดล่าง"""
+    s = re.sub(r"[^a-z0-9\u0E00-\u0E7F_-]+", "-", name.lower()).strip("-_")
+    return re.sub(r"-{2,}", "-", s)[:60] or fallback
+
+
+def ping_role(guild: discord.Guild, prefer: str = "match_ping", fallback: str = "main_team") -> discord.Role | None:
+    return find_role(guild, prefer) or find_role(guild, fallback)
+
+
+def guild_lang(db, guild: discord.Guild | None) -> str:
+    """ภาษาของเซิร์ฟเวอร์ (ใช้กับข้อความที่บอทโพสต์เองโดยไม่มีคนสั่ง)"""
+    from utils.i18n import norm
+    return norm(db.get_guild_lang(guild.id) if guild else None)
+
+
+async def log_event(guild: discord.Guild, embed: discord.Embed, *, file: discord.File | None = None) -> None:
+    """ส่ง log เข้าห้อง staff-log (ถ้ามี) — พลาดแล้วเงียบ ไม่ให้กระทบงานหลัก"""
+    channel = find_channel(guild, "staff_log")
+    if not can_send(channel, guild.me):
+        return
+    try:
+        await channel.send(embed=embed, **({"file": file} if file else {}))
+    except discord.HTTPException:
+        pass

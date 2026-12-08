@@ -1,18 +1,30 @@
 """
-🏅 ระบบคัดตัวอัตโนมัติ — /tryout-panel /tryout-pass /tryout-fail  (Automated tryouts, Thai / English)
-สมัคร → ได้ยศ Trialists → สตาฟฟ์กดผ่าน → ถอด Trialists, ใส่ Main Team Players, เข้าทำเนียบนักเตะ, ประกาศผล
+🏅 ระบบคัดตัว Ticket ส่วนตัว — /setup-tryout /tryout-pass /tryout-fail  (Private tryout tickets, Thai / English)
+
+กดสมัคร → ฟอร์ม → บอทสร้างห้อง tryout-ชื่อ (เห็นเฉพาะผู้สมัคร + Staff) แปะใบสมัครเต็ม + ปุ่ม ผ่าน / ไม่ผ่าน / นัดทดสอบ / ปิดห้อง
++ แจ้งหน้าห้อง tryouts แค่ชื่อกับตำแหน่ง · ผ่าน → ถอด Trialists ใส่ Main Team Players เข้าทำเนียบ ประกาศผล
+Apply → modal → bot opens a private ticket room (applicant + staff only) with the full application and decision buttons,
+and posts only the name + position publicly in #tryouts.
 """
 from __future__ import annotations
 
+import asyncio
+import io
+import logging
 from typing import Optional
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
-from utils.guild import can_send, find_channel, find_role, is_staff, lang_option, send, staff_only
+import config
+from utils.guild import (can_send, find_category, find_channel, find_role, guild_lang, is_staff, lang_option,
+                         log_event, send, slugify, staff_only, staff_roles)
 from utils.i18n import bi, norm, resolve, tx
+from utils.parsing import TimeParseError, parse_time
 from utils.theme import Color, club_name, err, make_embed, ok, trunc, ts
+
+log = logging.getLogger("clubbot.tryouts")
 
 
 class TryoutError(Exception):
@@ -54,15 +66,24 @@ def application_embed(guild, app, member: discord.abc.User | None, lang: str = "
         embed.set_thumbnail(url=member.display_avatar.url)
         embed.add_field(name=tx(lang, "📅  บัญชีสร้างเมื่อ", "📅  Account created"),
                         value=ts(member.created_at, "R"), inline=True)
-    embed.set_footer(text=tx(lang, "กดปุ่มด้านล่าง หรือใช้ /tryout-pass, /tryout-fail",
-                             "Use the buttons below, or /tryout-pass, /tryout-fail"))
+    if app["trial_ts"]:
+        embed.add_field(name=tx(lang, "📅  นัดทดสอบฝีเท้า", "📅  Trial session"),
+                        value=f"{ts(app['trial_ts'], 'F')}\n{ts(app['trial_ts'], 'R')}", inline=False)
+    embed.set_footer(text=tx(lang, "ห้องนี้เห็นเฉพาะผู้สมัครกับสตาฟฟ์ · ใช้ปุ่มด้านล่างตัดสินผล",
+                             "Only the applicant and staff can see this room · use the buttons below"))
     return embed
 
 
-def review_view(app_id: int, lang: str = "th") -> discord.ui.View:
+def review_view(app_id: int, lang: str = "th", status: str = "pending") -> discord.ui.View:
+    """pending → ผ่าน / ไม่ผ่าน / นัดทดสอบ / ปิดห้อง · ตัดสินแล้ว → เหลือแค่ปิดห้อง"""
     view = discord.ui.View(timeout=None)
-    view.add_item(ReviewButton("pass", app_id, lang))
-    view.add_item(ReviewButton("fail", app_id, lang))
+    if status == "pending":
+        view.add_item(ReviewButton("pass", app_id, lang))
+        view.add_item(ReviewButton("fail", app_id, lang))
+        view.add_item(ReviewButton("appt", app_id, lang))
+        from cogs.tryout_schedule import SlotPickButton      # ปุ่มให้ผู้สมัครเลือกเวลาเอง
+        view.add_item(SlotPickButton(app_id, lang))
+    view.add_item(ReviewButton("close", app_id, lang))
     return view
 
 
@@ -110,12 +131,19 @@ class ApplicationModal(discord.ui.Modal):
         await cog.handle_application(interaction, self)
 
 
-class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tryout:(?P<act>pass|fail):(?P<aid>\d+)"):
+class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
+                   template=r"tryout:(?P<act>pass|fail|appt|close):(?P<aid>\d+)"):
+    LOOK = {  # act: (emoji, ไทย, English, style)
+        "pass":  ("✅", "ผ่านคัดตัว", "Pass", discord.ButtonStyle.success),
+        "fail":  ("❌", "ไม่ผ่าน", "Fail", discord.ButtonStyle.danger),
+        "appt":  ("📅", "นัดทดสอบ", "Set trial", discord.ButtonStyle.primary),
+        "close": ("🔒", "ปิดห้อง", "Close room", discord.ButtonStyle.secondary),
+    }
+
     def __init__(self, act: str, app_id: int, lang: str = "th"):
-        style = discord.ButtonStyle.success if act == "pass" else discord.ButtonStyle.danger
-        label = tx(lang, "ผ่าน", "Pass") if act == "pass" else tx(lang, "ไม่ผ่าน", "Fail")
-        emoji = "✅" if act == "pass" else "❌"
-        super().__init__(discord.ui.Button(label=label, emoji=emoji, style=style, custom_id=f"tryout:{act}:{app_id}"))
+        emoji, th_l, en_l, style = self.LOOK[act]
+        super().__init__(discord.ui.Button(label=tx(lang, th_l, en_l), emoji=emoji, style=style,
+                                           custom_id=f"tryout:{act}:{app_id}"))
         self.act, self.app_id = act, app_id
 
     @classmethod
@@ -127,7 +155,48 @@ class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"tryout:
         if not is_staff(interaction.user):
             return await send(interaction, embed=err(tx(
                 lang, "เฉพาะสตาฟฟ์เท่านั้นที่ตัดสินผลคัดตัวได้", "Only staff can decide tryout results.")))
+        cog: Tryouts = interaction.client.get_cog("Tryouts")
+        if self.act == "close":
+            return await cog.close_ticket(interaction, self.app_id, lang)
+        if self.act == "appt":
+            return await interaction.response.send_modal(AppointModal(self.app_id, lang))
         await interaction.response.send_modal(ReviewModal(self.act, self.app_id, lang))
+
+
+class AppointModal(discord.ui.Modal):
+    def __init__(self, app_id: int, lang: str = "th"):
+        super().__init__(title=tx(lang, "📅 นัดวันทดสอบฝีเท้า", "📅 Schedule the trial"))
+        self.app_id, self.lang = app_id, lang
+        self.when = discord.ui.TextInput(
+            label=tx(lang, "วัน-เวลา", "Date & time"), max_length=40,
+            placeholder=tx(lang, "เช่น 21:00, พรุ่งนี้ 20:30, 25/12 21:00", "e.g. 21:00, tomorrow 20:30, 25/12 21:00"))
+        self.note = discord.ui.TextInput(
+            label=tx(lang, "รายละเอียด (ไม่บังคับ)", "Details (optional)"), required=False, max_length=200,
+            style=discord.TextStyle.paragraph,
+            placeholder=tx(lang, "เช่น เข้าห้องเสียง Tryout / เซิร์ฟเวอร์ SEA", "e.g. join the Tryout voice room / SEA server"))
+        self.add_item(self.when)
+        self.add_item(self.note)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        lang = self.lang
+        cog: Tryouts = interaction.client.get_cog("Tryouts")
+        app = cog.db.get_application(self.app_id)
+        if not app:
+            return await send(interaction, embed=err(tx(lang, "ไม่พบใบสมัครนี้", "Application not found.")))
+        try:
+            when = parse_time(self.when.value, config.TZ, lang=lang)
+        except TimeParseError as e:
+            return await send(interaction, embed=err(str(e)))
+        cog.db.set_trial(self.app_id, int(when.timestamp()))
+        guild = interaction.guild
+        embed = make_embed(
+            guild, "TRYOUTS", color=Color.PURPLE, title=tx(lang, "📅  นัดทดสอบฝีเท้าแล้ว", "📅  Trial session scheduled"),
+            description=(f"<@{app['user_id']}>\n🕘 {ts(when, 'F')}  ({ts(when, 'R')})"
+                         + (f"\n> {trunc(self.note.value, 200)}" if self.note.value.strip() else "")))
+        embed.set_footer(text=tx(lang, f"นัดโดย {interaction.user.display_name} · บอทจะเตือนก่อนเริ่ม",
+                                 f"Set by {interaction.user.display_name} · the bot will remind you before it starts"))
+        await interaction.response.send_message(content=f"<@{app['user_id']}>", embed=embed)
+        await cog._update_app_message(guild, self.app_id, interaction.guild.get_member(app["user_id"]), note=None)
 
 
 class ReviewModal(discord.ui.Modal):
@@ -185,11 +254,48 @@ class Tryouts(commands.Cog):
 
     async def cog_load(self):
         self.bot.add_dynamic_items(ApplyButton, ReviewButton)
+        self.trial_reminders.start()
 
     async def cog_unload(self):
         self.bot.remove_dynamic_items(ApplyButton, ReviewButton)
+        self.trial_reminders.cancel()
+
+    @tasks.loop(minutes=1)
+    async def trial_reminders(self):
+        """เตือนผู้สมัครก่อนถึงนัดทดสอบฝีเท้า / remind applicants before their trial"""
+        import time as _t
+        for app in self.db.trials_needing_reminder(int(_t.time()), config.SCHEDULE_REMINDER_MINUTES * 60):
+            self.db.mark_trial_reminded(app["id"])
+            channel = self.bot.get_channel(app["channel_id"]) if app["channel_id"] else None
+            if not isinstance(channel, discord.TextChannel):
+                continue
+            lang = norm(app["lang"])
+            embed = make_embed(channel.guild, "TRYOUTS", color=Color.GOLD,
+                               title=tx(lang, f"⏰  นัดทดสอบฝีเท้าอีก {ts(app['trial_ts'], 'R')}!",
+                                        f"⏰  Your trial starts {ts(app['trial_ts'], 'R')}!"),
+                               description=tx(lang, "เตรียมตัวให้พร้อม แล้วเจอกัน 💪", "Get ready — see you there 💪"))
+            try:
+                await channel.send(content=f"<@{app['user_id']}>", embed=embed)
+            except discord.HTTPException:
+                log.warning("trial reminder #%s failed", app["id"])
+
+    @trial_reminders.before_loop
+    async def _wait_ready(self):
+        await self.bot.wait_until_ready()
 
     # ── สมัคร / Apply ──
+    def _ticket_overwrites(self, guild: discord.Guild, member: discord.Member) -> dict:
+        talk = dict(view_channel=True, send_messages=True, read_message_history=True,
+                    attach_files=True, embed_links=True)
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            member: discord.PermissionOverwrite(**talk),
+            guild.me: discord.PermissionOverwrite(**talk, manage_channels=True, manage_messages=True),
+        }
+        for role in staff_roles(guild)[:90]:
+            overwrites[role] = discord.PermissionOverwrite(**talk)
+        return overwrites
+
     async def handle_application(self, interaction: discord.Interaction, form: ApplicationModal):
         lang = form.lang
         guild, member = interaction.guild, interaction.user
@@ -203,6 +309,23 @@ class Tryouts(commands.Cog):
                 "You already have a pending application — staff will get back to you.")))
 
         await interaction.response.defer(ephemeral=True, thinking=True)
+
+        # 1) ห้อง Ticket ส่วนตัว — สร้างก่อน ถ้าพลาดจะไม่เหลือข้อมูลค้าง
+        try:
+            ticket = await guild.create_text_channel(
+                name=f"tryout-{slugify(member.name, str(member.id)[-4:])}",
+                category=find_category(guild), overwrites=self._ticket_overwrites(guild, member),
+                topic=f"Tryout ticket · {member} ({member.id})",
+                reason=tx(lang, f"ใบสมัครคัดตัวของ {member}", f"Tryout application from {member}"))
+        except discord.Forbidden:
+            return await send(interaction, embed=err(tx(
+                lang, "บอทสร้างห้องส่วนตัวไม่ได้ — ต้องมีสิทธิ์ **Manage Channels** (แจ้งแอดมินด้วยนะ)",
+                "The bot can't create the private room — it needs **Manage Channels** (please tell an admin).")))
+        except discord.HTTPException:
+            return await send(interaction, embed=err(tx(
+                lang, "สร้างห้องไม่สำเร็จ (หมวดอาจเต็ม) ลองใหม่หรือแจ้งสตาฟฟ์",
+                "Couldn't create the room (the category may be full). Try again or tell staff.")))
+
         app_id = self.db.add_application(guild.id, member.id, form.ign.value.strip(), form.position.value.strip(),
                                          form.experience.value.strip(), form.availability.value.strip(),
                                          form.about.value.strip(), lang)
@@ -216,51 +339,96 @@ class Tryouts(commands.Cog):
                 role_note = tx(lang, "\n⚠️ บอทให้ยศ Trialists ไม่ได้ (ยศบอทต่ำกว่า) — แจ้งสตาฟฟ์ด้วยนะ",
                                "\n⚠️ The bot couldn't give you the Trialists role (its role is lower) — please tell staff.")
 
-        review_ch = find_channel(guild, "app_review") or find_channel(guild, "apps")
-        if can_send(review_ch, guild.me):
-            app = self.db.get_application(app_id)
-            msg = await review_ch.send(embed=application_embed(guild, app, member, lang),
-                                       view=review_view(app_id, lang))
-            self.db.set_application_message(app_id, review_ch.id, msg.id)
+        # 2) ข้อความแรกในห้อง: ใบสมัครเต็ม + ปุ่มตัดสินผล
+        app = self.db.get_application(app_id)
+        staff_mentions = " ".join(r.mention for r in staff_roles(guild)[:5] if not r.permissions.administrator) or ""
+        intro = tx(lang,
+                   f"{member.mention} ยินดีต้อนรับ! สตาฟฟ์จะคุยเรื่องวัน-เวลาทดสอบฝีเท้ากับคุณในห้องนี้ {staff_mentions}",
+                   f"{member.mention} welcome! Staff will arrange your trial in this room. {staff_mentions}")
+        msg = await ticket.send(content=intro, embed=application_embed(guild, app, member, lang),
+                                view=review_view(app_id, lang),
+                                allowed_mentions=discord.AllowedMentions(users=True, roles=True))
+        self.db.set_application_message(app_id, ticket.id, msg.id)
+        try:
+            await msg.pin()
+        except discord.HTTPException:
+            pass
 
+        # 3) หน้าห้อง tryouts: โชว์แค่ชื่อกับตำแหน่ง / public: name + position only
         tryout_ch = find_channel(guild, "tryouts")
         if can_send(tryout_ch, guild.me):
-            welcome = make_embed(
-                guild, "TRYOUTS", color=Color.PURPLE,
-                title=tx(lang, "🏅  มีผู้สมัครคัดตัวใหม่!", "🏅  New tryout applicant!"),
-                description=tx(
-                    lang,
-                    f"ยินดีต้อนรับ {member.mention} สู่การคัดตัวของ **{club_name(guild)}**\n"
-                    f"> 📍 ตำแหน่ง: **{trunc(form.position.value, 30)}**\n"
-                    "รอสตาฟฟ์นัดวัน-เวลาคัดตัวในห้องนี้ได้เลย 💪",
-                    f"Welcome {member.mention} to the **{club_name(guild)}** tryouts!\n"
-                    f"> 📍 Position: **{trunc(form.position.value, 30)}**\n"
-                    "Staff will schedule your tryout in this channel 💪"))
-            welcome.set_thumbnail(url=member.display_avatar.url)
-            await tryout_ch.send(embed=welcome)
+            glang = guild_lang(self.db, guild)
+            notice = make_embed(
+                guild, "TRYOUTS", color=Color.PURPLE, timestamp=False,
+                description=tx(glang,
+                               f"🏅 **มีผู้สมัครใหม่:** {member.mention} | **ตำแหน่ง:** {trunc(form.position.value.strip(), 30)}",
+                               f"🏅 **New applicant:** {member.mention} | **Position:** {trunc(form.position.value.strip(), 30)}"))
+            await tryout_ch.send(embed=notice)
 
         done = make_embed(
             guild, "TRYOUTS", color=Color.WIN, title=tx(lang, "✅  ส่งใบสมัครเรียบร้อย!", "✅  Application sent!"),
             description=tx(
                 lang,
-                f"คุณได้รับยศ **Trialists** แล้ว\nติดตามนัดคัดตัวที่ {_ch_mention(guild, 'tryouts', 'tryouts')} "
-                f"และผลที่ {_ch_mention(guild, 'tryout_results', 'tryout-results')}{role_note}",
-                f"You've been given the **Trialists** role.\nFollow tryout schedules in "
-                f"{_ch_mention(guild, 'tryouts', 'tryouts')} and results in "
-                f"{_ch_mention(guild, 'tryout_results', 'tryout-results')}{role_note}"))
+                f"เปิดห้องส่วนตัวของคุณแล้ว → {ticket.mention}\nคุณได้รับยศ **Trialists** แล้ว "
+                f"ผลประกาศที่ {_ch_mention(guild, 'tryout_results', 'tryout-results')}{role_note}",
+                f"Your private room is ready → {ticket.mention}\nYou've been given the **Trialists** role. "
+                f"Results are posted in {_ch_mention(guild, 'tryout_results', 'tryout-results')}{role_note}"))
         await send(interaction, embed=done)
 
-    async def _update_app_message(self, guild, app_id: int, member) -> None:
+    async def _update_app_message(self, guild, app_id: int, member, note: str | None = None) -> None:
+        """อัปเดตใบสมัครในห้อง Ticket (สถานะ/ปุ่ม) และแจ้งผลสั้นๆ ในห้อง"""
         app = self.db.get_application(app_id)
         if not app or not app["message_id"]:
             return
         channel = guild.get_channel(app["channel_id"])
-        if isinstance(channel, discord.TextChannel):
-            try:
-                await channel.get_partial_message(app["message_id"]).edit(
-                    embed=application_embed(guild, app, member, norm(app["lang"])), view=None)
-            except discord.HTTPException:
-                pass
+        if not isinstance(channel, discord.TextChannel):
+            return
+        lang = norm(app["lang"])
+        try:
+            await channel.get_partial_message(app["message_id"]).edit(
+                embed=application_embed(guild, app, member, lang),
+                view=review_view(app_id, lang, app["status"]))
+            if note:
+                await channel.send(embed=make_embed(guild, "TRYOUTS", description=note, color=Color.MUTED,
+                                                    timestamp=False))
+        except discord.HTTPException:
+            pass
+
+    # ── ปิดห้อง / Close ticket ──
+    async def close_ticket(self, interaction: discord.Interaction, app_id: int, lang: str):
+        app = self.db.get_application(app_id)
+        if not app:
+            return await send(interaction, embed=err(tx(lang, "ไม่พบใบสมัครนี้", "Application not found.")))
+        if app["status"] == "pending":
+            return await send(interaction, embed=err(tx(
+                lang, "ตัดสินผลก่อนปิดห้อง — กด ✅ ผ่าน หรือ ❌ ไม่ผ่าน (ถ้าผู้สมัครถอนตัวให้กดไม่ผ่าน)",
+                "Decide first — press ✅ Pass or ❌ Fail (if they withdrew, press Fail).")))
+        channel = interaction.channel
+        guild = interaction.guild
+        await interaction.response.send_message(embed=make_embed(
+            guild, "TRYOUTS", color=Color.MUTED, timestamp=False,
+            description=tx(lang, f"🔒 {interaction.user.mention} ปิดห้องนี้ — จะถูกลบใน 5 วินาที",
+                           f"🔒 {interaction.user.mention} closed this room — deleting in 5 seconds")))
+        # เก็บ transcript ไว้ในห้อง staff-log ก่อนลบ / save a transcript to the staff log first
+        lines = []
+        try:
+            async for m in channel.history(limit=1000, oldest_first=True):
+                body = m.content or ""
+                for e in m.embeds:
+                    body += f" [embed: {e.title or e.description or ''}]"
+                lines.append(f"[{m.created_at:%Y-%m-%d %H:%M}] {m.author.display_name}: {body}".replace("\n", " ⏎ "))
+        except discord.HTTPException:
+            pass
+        embed = make_embed(guild, "STAFF LOG", color=Color.MUTED,
+                           title=f"🔒 Ticket closed · {channel.name}",
+                           description=f"<@{app['user_id']}> · {app['status']} · closed by {interaction.user.mention}")
+        file = discord.File(io.BytesIO("\n".join(lines).encode("utf-8")), filename=f"transcript-{channel.name}.txt") if lines else None
+        await log_event(guild, embed, file=file)
+        await asyncio.sleep(5)
+        try:
+            await channel.delete(reason=f"Tryout ticket closed by {interaction.user}")
+        except discord.HTTPException:
+            pass
 
     # ── ผ่าน / Pass ──
     async def do_pass(self, interaction: discord.Interaction, member: discord.Member, *, lang: str = "th",
@@ -295,7 +463,9 @@ class Tryouts(commands.Cog):
                               ign=app["ign"] if app else None)
         if app and app["status"] == "pending":
             self.db.set_application_status(app["id"], "passed", interaction.user.id, note)
-            await self._update_app_message(guild, app["id"], member)
+            await self._update_app_message(guild, app["id"], member, note=tx(
+                lang, f"✅ {member.mention} **ผ่านการคัดเลือก** (โดย {interaction.user.mention}) — กด 🔒 ปิดห้องเมื่อเสร็จ",
+                f"✅ {member.mention} **passed** (by {interaction.user.mention}) — press 🔒 Close room when done"))
 
         roster = self.db.get_roster_member(guild.id, member.id)
         embed = make_embed(
@@ -322,7 +492,18 @@ class Tryouts(commands.Cog):
         channel = find_channel(guild, "tryout_results")
         if not can_send(channel, guild.me):
             channel = interaction.channel
-        msg = await channel.send(content=member.mention, embed=embed)
+        file = None
+        try:  # การ์ดนักเตะใบแรก (ถ้ามี Pillow) / first player card, if Pillow is installed
+            from utils.cardbuild import build_card_file
+            file = await build_card_file(self.db, guild, member, lang)
+            if file:
+                embed.set_image(url="attachment://card.png")
+        except Exception:
+            log.exception("could not build the player card")
+        msg = await channel.send(content=member.mention, embed=embed, **({"file": file} if file else {}))
+        await log_event(guild, make_embed(
+            guild, "STAFF LOG", color=Color.WIN, title="✅ Tryout passed",
+            description=f"{member.mention} → Main Team · by {interaction.user.mention}\n{msg.jump_url}"))
 
         try:
             dm = make_embed(
@@ -351,7 +532,12 @@ class Tryouts(commands.Cog):
         app = self.db.latest_application(guild.id, member.id)
         if app and app["status"] == "pending":
             self.db.set_application_status(app["id"], "failed", interaction.user.id, reason)
-            await self._update_app_message(guild, app["id"], member)
+            await self._update_app_message(guild, app["id"], member, note=tx(
+                lang, f"❌ {member.mention} **ไม่ผ่านรอบนี้** (โดย {interaction.user.mention}) — กด 🔒 ปิดห้องเมื่อเสร็จ",
+                f"❌ {member.mention} **did not pass** (by {interaction.user.mention}) — press 🔒 Close room when done"))
+        await log_event(guild, make_embed(
+            guild, "STAFF LOG", color=Color.LOSS, title="❌ Tryout not passed",
+            description=f"{member.mention} · by {interaction.user.mention}" + (f"\n> {trunc(reason, 200)}" if reason else "")))
 
         title = tx(lang, "📋  ผลการคัดตัว", "📋  Tryout result")
         text = tx(
@@ -374,13 +560,7 @@ class Tryouts(commands.Cog):
             pass
 
     # ═════════════ คำสั่ง / Commands ═════════════
-    @app_commands.command(
-        name="tryout-panel",
-        description=bi("Post the tryout sign-up panel with an Apply button", "โพสต์ป้ายเปิดรับสมัครคัดตัว พร้อมปุ่มสมัคร"))
-    @lang_option
-    @staff_only()
-    async def tryout_panel(self, interaction: discord.Interaction,
-                           language: Optional[app_commands.Choice[str]] = None):
+    async def _post_panel(self, interaction: discord.Interaction, language) -> None:
         lang = resolve(self.db, interaction, language)  # ป้ายนี้และฟอร์มสมัครจะใช้ภาษานี้
         guild = interaction.guild
         embed = make_embed(
@@ -391,23 +571,48 @@ class Tryouts(commands.Cog):
                 f"อยากเป็นส่วนหนึ่งของ **{club_name(guild)}** ไหม? กดปุ่มด้านล่างเพื่อกรอกใบสมัครได้เลย!\n\n"
                 "**ขั้นตอน**\n"
                 "`1` กด **📝 สมัครคัดตัว** แล้วกรอกฟอร์ม\n"
-                f"`2` รับยศ **Trialists** อัตโนมัติ → ไปที่ {_ch_mention(guild, 'tryouts', 'tryouts')}\n"
-                f"`3` สตาฟฟ์นัดคัดตัว แล้วประกาศผลที่ {_ch_mention(guild, 'tryout_results', 'tryout-results')}\n"
+                "`2` บอทเปิด **ห้องส่วนตัว** ให้คุณคุยกับสตาฟฟ์ (คนอื่นมองไม่เห็น) + ให้ยศ **Trialists**\n"
+                f"`3` สตาฟฟ์นัดทดสอบฝีเท้า แล้วประกาศผลที่ {_ch_mention(guild, 'tryout_results', 'tryout-results')}\n"
                 "`4` ผ่านแล้วได้ยศ **Main Team Players** + ชื่อขึ้นทำเนียบนักเตะ 🎉",
                 f"Want to be part of **{club_name(guild)}**? Press the button below to fill in your application!\n\n"
                 "**How it works**\n"
                 "`1` Press **📝 Apply for tryouts** and fill in the form\n"
-                f"`2` Get the **Trialists** role automatically → head to {_ch_mention(guild, 'tryouts', 'tryouts')}\n"
-                f"`3` Staff schedule your tryout and post results in {_ch_mention(guild, 'tryout_results', 'tryout-results')}\n"
+                "`2` The bot opens a **private room** for you and staff (nobody else can see it) + gives you **Trialists**\n"
+                f"`3` Staff arrange your trial and post results in {_ch_mention(guild, 'tryout_results', 'tryout-results')}\n"
                 "`4` Pass and you get **Main Team Players** + a spot on the squad roster 🎉"),
         )
         if guild.icon:
             embed.set_thumbnail(url=guild.icon.url)
-        embed.set_footer(text=tx(lang, "ใบสมัครจะถูกส่งถึงสตาฟฟ์ทันที", "Applications go straight to staff"))
+        embed.set_footer(text=tx(lang, "ข้อมูลที่กรอกเห็นเฉพาะสตาฟฟ์ — ไม่ถูกโพสต์สาธารณะ",
+                                 "What you fill in is visible to staff only — it's never posted publicly"))
         view = discord.ui.View(timeout=None)
         view.add_item(ApplyButton(lang))
-        await interaction.channel.send(embed=embed, view=view)
-        await send(interaction, embed=ok(tx(lang, "โพสต์ป้ายรับสมัครแล้ว", "Tryout panel posted.")))
+        msg = await interaction.channel.send(embed=embed, view=view)
+        try:
+            await msg.pin()   # ปักหมุด / pin it
+            pinned = tx(lang, " และปักหมุดแล้ว", " and pinned it")
+        except discord.HTTPException:
+            pinned = tx(lang, " (ปักหมุดไม่ได้ — ต้องมีสิทธิ์ Manage Messages)", " (couldn't pin — needs Manage Messages)")
+        await send(interaction, embed=ok(tx(lang, f"โพสต์ป้ายรับสมัครแล้ว{pinned}", f"Tryout panel posted{pinned}.")))
+
+    @app_commands.command(
+        name="setup-tryout",
+        description=bi("Post the tryout panel (Apply button → private ticket room)",
+                       "โพสต์ป้ายรับสมัครคัดตัว (ปุ่มสมัคร → ห้องส่วนตัว)"))
+    @lang_option
+    @staff_only()
+    async def setup_tryout(self, interaction: discord.Interaction,
+                           language: Optional[app_commands.Choice[str]] = None):
+        await self._post_panel(interaction, language)
+
+    @app_commands.command(
+        name="tryout-panel",
+        description=bi("Same as /setup-tryout", "เหมือน /setup-tryout"))
+    @lang_option
+    @staff_only()
+    async def tryout_panel(self, interaction: discord.Interaction,
+                           language: Optional[app_commands.Choice[str]] = None):
+        await self._post_panel(interaction, language)
 
     @app_commands.command(
         name="tryout-pass",

@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS matches (
     our_score INTEGER NOT NULL, their_score INTEGER NOT NULL,
     match_type TEXT NOT NULL, motm_id INTEGER, note TEXT,
     created_by INTEGER NOT NULL, created_at INTEGER NOT NULL,
-    channel_id INTEGER, message_id INTEGER
+    channel_id INTEGER, message_id INTEGER, gk_id INTEGER, fixture_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS match_events (
     match_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS applications (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
     ign TEXT, position TEXT, experience TEXT, availability TEXT, about TEXT,
     status TEXT NOT NULL DEFAULT 'pending', reviewed_by INTEGER, note TEXT,
-    created_at INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER, lang TEXT DEFAULT 'th'
+    created_at INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER, lang TEXT DEFAULT 'th',
+    trial_ts INTEGER, trial_reminded INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS scrims (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -72,27 +73,53 @@ CREATE TABLE IF NOT EXISTS training_rsvp (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (training_id, user_id)
 );
-CREATE TABLE IF NOT EXISTS match_schedules (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
-    opponent TEXT NOT NULL, match_type TEXT NOT NULL, start_ts INTEGER NOT NULL,
-    game_plan TEXT NOT NULL, created_by INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'scheduled', reminder_minutes INTEGER NOT NULL DEFAULT 30,
-    reminder_sent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
-    lang TEXT NOT NULL DEFAULT 'th'
-);
-CREATE TABLE IF NOT EXISTS schedule_rsvp (
-    schedule_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK(status IN ('ready','unavailable')),
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY(schedule_id, user_id)
-);
-CREATE TABLE IF NOT EXISTS schedule_boards (
-    guild_id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_schedule_due ON match_schedules(status, start_ts, reminder_sent);
 CREATE TABLE IF NOT EXISTS user_prefs (user_id INTEGER PRIMARY KEY, lang TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS guild_prefs (guild_id INTEGER PRIMARY KEY, lang TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fixtures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
+    match_type TEXT NOT NULL, opponent TEXT NOT NULL, start_ts INTEGER NOT NULL,
+    mode TEXT, formation TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'scheduled',
+    created_by INTEGER NOT NULL, reminder_sent INTEGER DEFAULT 0, result_match_id INTEGER,
+    created_at INTEGER NOT NULL, lang TEXT DEFAULT 'th'
+);
+CREATE TABLE IF NOT EXISTS fixture_rsvp (
+    fixture_id INTEGER NOT NULL, user_id INTEGER NOT NULL, user_name TEXT,
+    status TEXT NOT NULL, noshow INTEGER DEFAULT 0, updated_at INTEGER NOT NULL,
+    PRIMARY KEY (fixture_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS board_messages (
+    guild_id INTEGER NOT NULL, kind TEXT NOT NULL, channel_id INTEGER, message_id INTEGER,
+    PRIMARY KEY (guild_id, kind)
+);
+CREATE TABLE IF NOT EXISTS kv (
+    guild_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT,
+    PRIMARY KEY (guild_id, key)
+);
+CREATE TABLE IF NOT EXISTS league_games (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+    home TEXT NOT NULL, away TEXT NOT NULL, home_score INTEGER NOT NULL, away_score INTEGER NOT NULL,
+    created_by INTEGER, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS polls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
+    title TEXT NOT NULL, end_ts INTEGER NOT NULL, closed INTEGER DEFAULT 0,
+    created_by INTEGER NOT NULL, created_at INTEGER NOT NULL, lang TEXT DEFAULT 'th'
+);
+CREATE TABLE IF NOT EXISTS poll_candidates (poll_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (poll_id, user_id));
+CREATE TABLE IF NOT EXISTS poll_votes (
+    poll_id INTEGER NOT NULL, voter_id INTEGER NOT NULL, candidate_id INTEGER NOT NULL,
+    PRIMARY KEY (poll_id, voter_id)
+);
+CREATE TABLE IF NOT EXISTS tryout_slots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, start_ts INTEGER NOT NULL,
+    capacity INTEGER NOT NULL DEFAULT 1, note TEXT, created_by INTEGER, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tryout_bookings (
+    slot_id INTEGER NOT NULL, app_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'requested', created_at INTEGER NOT NULL,
+    PRIMARY KEY (slot_id, app_id)
+);
 CREATE INDEX IF NOT EXISTS idx_events_match ON match_events(match_id);
 CREATE INDEX IF NOT EXISTS idx_matches_guild ON matches(guild_id);
 """
@@ -119,10 +146,42 @@ class Database:
 
     def _migrate(self) -> None:
         """club.db เก่าที่ยังไม่มีคอลัมน์ lang → เพิ่มให้เอง (ข้อมูลเดิมเป็นภาษาไทย)"""
-        for table in ("lineups", "applications", "scrims", "trainings"):
+        wanted = [(t, "lang", "TEXT DEFAULT 'th'") for t in ("lineups", "applications", "scrims", "trainings")]
+        wanted += [("matches", "gk_id", "INTEGER"), ("matches", "fixture_id", "INTEGER"),
+                   ("applications", "trial_ts", "INTEGER"), ("applications", "trial_reminded", "INTEGER DEFAULT 0")]
+        for table, col, ddl in wanted:
             cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
-            if "lang" not in cols:
-                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN lang TEXT DEFAULT 'th'")
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        self._migrate_old_schedules()
+
+    def _migrate_old_schedules(self) -> None:
+        """ตาราง /schedule รุ่นเก่า (match_schedules) → fixtures ใหม่ · ปุ่มบนการ์ดเก่ายังกดได้ · ทำซ้ำได้ไม่ซ้อน"""
+        have = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "match_schedules" not in have:
+            return
+        for old in self.conn.execute("SELECT * FROM match_schedules").fetchall():
+            if old["message_id"] and self.conn.execute(
+                    "SELECT 1 FROM fixtures WHERE guild_id = ? AND message_id = ?",
+                    (old["guild_id"], old["message_id"])).fetchone():
+                continue
+            kind = old["match_type"] if old["match_type"] in ("league", "scrim") else "scrim"
+            fid = self.conn.execute(
+                "INSERT INTO fixtures (guild_id, channel_id, message_id, match_type, opponent, start_ts, note, status,"
+                " created_by, reminder_sent, created_at, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (old["guild_id"], old["channel_id"], old["message_id"], kind, old["opponent"], old["start_ts"],
+                 old["game_plan"], old["status"], old["created_by"], old["reminder_sent"], old["created_at"],
+                 old["lang"])).lastrowid
+            for r in self.conn.execute("SELECT * FROM schedule_rsvp WHERE schedule_id = ?", (old["id"],)).fetchall():
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO fixture_rsvp (fixture_id, user_id, user_name, status, noshow, updated_at)"
+                    " VALUES (?, ?, NULL, ?, 0, ?)",
+                    (fid, r["user_id"], "ready" if r["status"] == "ready" else "no", r["updated_at"]))
+        if "schedule_boards" in have:
+            for b in self.conn.execute("SELECT * FROM schedule_boards").fetchall():
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO board_messages (guild_id, kind, channel_id, message_id) VALUES (?, 'upcoming', ?, ?)",
+                    (b["guild_id"], b["channel_id"], b["message_id"]))
 
     # ═════════════════════ LANGUAGE ═════════════════════
     def get_user_lang(self, user_id: int) -> str | None:
@@ -222,11 +281,12 @@ class Database:
 
     # ═════════════════════ MATCHES ═════════════════════
     def add_match(self, guild_id, opponent, our, their, match_type, motm_id, note, created_by,
-                  goals: dict[int, int], assists: dict[int, int]) -> int:
+                  goals: dict[int, int], assists: dict[int, int], gk_id: int | None = None,
+                  fixture_id: int | None = None) -> int:
         cur = self._exec(
             "INSERT INTO matches (guild_id, opponent, our_score, their_score, match_type, motm_id, note,"
-            " created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (guild_id, opponent, our, their, match_type, motm_id, note, created_by, _now()),
+            " created_by, created_at, gk_id, fixture_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, opponent, our, their, match_type, motm_id, note, created_by, _now(), gk_id, fixture_id),
         )
         mid = cur.lastrowid
         rows = [(mid, uid, "goal", n) for uid, n in goals.items()]
@@ -407,60 +467,6 @@ class Database:
     def mark_scrim_reminded(self, sid: int) -> None:
         self._exec("UPDATE scrims SET reminder_sent = 1 WHERE id = ?", (sid,))
 
-    # ═════════════════════ MATCH SCHEDULE ═════════════════════
-    def add_schedule(self, guild_id, channel_id, opponent, match_type, start_ts, game_plan,
-                     created_by, reminder_minutes=30, lang="th") -> int:
-        return self._exec(
-            "INSERT INTO match_schedules (guild_id, channel_id, opponent, match_type, start_ts, game_plan, "
-            "created_by, reminder_minutes, created_at, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (guild_id, channel_id, opponent, match_type, start_ts, game_plan, created_by,
-             reminder_minutes, _now(), lang),
-        ).lastrowid
-
-    def set_schedule_message(self, sid: int, channel_id: int, message_id: int) -> None:
-        self._exec("UPDATE match_schedules SET channel_id = ?, message_id = ? WHERE id = ?",
-                   (channel_id, message_id, sid))
-
-    def get_schedule(self, sid: int):
-        return self._one("SELECT * FROM match_schedules WHERE id = ?", (sid,))
-
-    def upcoming_schedules(self, guild_id: int, now: int, limit: int = 5):
-        return self._all("SELECT * FROM match_schedules WHERE guild_id = ? AND status = 'scheduled' "
-                         "AND start_ts >= ? ORDER BY start_ts LIMIT ?", (guild_id, now, limit))
-
-    def all_due_schedules(self, now: int):
-        return self._all("SELECT * FROM match_schedules WHERE status = 'scheduled' AND reminder_sent = 0 "
-                         "AND start_ts - reminder_minutes * 60 <= ? AND start_ts > ?",
-                         (now, now - 900))
-
-    def mark_schedule_reminded(self, sid: int) -> None:
-        self._exec("UPDATE match_schedules SET reminder_sent = 1 WHERE id = ?", (sid,))
-
-    def schedules_to_complete(self, now: int):
-        return self._all("SELECT * FROM match_schedules WHERE status = 'scheduled' AND start_ts <= ?", (now,))
-
-    def set_schedule_status(self, sid: int, status: str) -> None:
-        self._exec("UPDATE match_schedules SET status = ? WHERE id = ?", (status, sid))
-
-    def schedule_rsvps(self, sid: int):
-        return self._all("SELECT * FROM schedule_rsvp WHERE schedule_id = ? ORDER BY updated_at", (sid,))
-
-    def set_schedule_rsvp(self, sid: int, user_id: int, status: str) -> None:
-        self._exec("INSERT INTO schedule_rsvp (schedule_id, user_id, status, updated_at) VALUES (?, ?, ?, ?) "
-                   "ON CONFLICT(schedule_id, user_id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at",
-                   (sid, user_id, status, _now()))
-
-    def clear_schedule_rsvp(self, sid: int, user_id: int) -> None:
-        self._exec("DELETE FROM schedule_rsvp WHERE schedule_id = ? AND user_id = ?", (sid, user_id))
-
-    def get_schedule_board(self, guild_id: int):
-        return self._one("SELECT * FROM schedule_boards WHERE guild_id = ?", (guild_id,))
-
-    def set_schedule_board(self, guild_id: int, channel_id: int, message_id: int) -> None:
-        self._exec("INSERT INTO schedule_boards (guild_id, channel_id, message_id) VALUES (?, ?, ?) "
-                   "ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id, message_id=excluded.message_id",
-                   (guild_id, channel_id, message_id))
-
     # ═════════════════════ TRAINING ═════════════════════
     def add_training(self, guild_id, channel_id, title, start_ts, created_by, lang="th") -> int:
         return self._exec(
@@ -493,3 +499,286 @@ class Database:
 
     def get_rsvps(self, tid: int):
         return self._all("SELECT * FROM training_rsvp WHERE training_id = ? ORDER BY updated_at", (tid,))
+
+    # ═════════════════════ FIXTURES (ตารางแข่ง) ═════════════════════
+    def add_fixture(self, guild_id, channel_id, match_type, opponent, start_ts, mode, formation, note,
+                    created_by, lang="th") -> int:
+        return self._exec(
+            "INSERT INTO fixtures (guild_id, channel_id, match_type, opponent, start_ts, mode, formation, note,"
+            " created_by, created_at, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, channel_id, match_type, opponent, start_ts, mode, formation, note, created_by, _now(), lang),
+        ).lastrowid
+
+    def set_fixture_message(self, fid: int, channel_id: int, message_id: int) -> None:
+        self._exec("UPDATE fixtures SET channel_id = ?, message_id = ? WHERE id = ?", (channel_id, message_id, fid))
+
+    def get_fixture(self, fid: int):
+        return self._one("SELECT * FROM fixtures WHERE id = ?", (fid,))
+
+    def set_fixture_status(self, fid: int, status: str) -> None:
+        self._exec("UPDATE fixtures SET status = ? WHERE id = ?", (status, fid))
+
+    def upcoming_fixtures(self, guild_id: int, now: int, grace: int = 1800, limit: int = 5):
+        return self._all(
+            "SELECT * FROM fixtures WHERE guild_id = ? AND status = 'scheduled' AND start_ts >= ?"
+            " ORDER BY start_ts LIMIT ?", (guild_id, now - grace, limit))
+
+    def fixtures_needing_reminder(self, now: int, lead_seconds: int):
+        return self._all(
+            "SELECT * FROM fixtures WHERE status = 'scheduled' AND reminder_sent = 0"
+            " AND start_ts - ? <= ? AND start_ts > ?", (now, lead_seconds, now - 900))
+
+    def mark_fixture_reminded(self, fid: int) -> None:
+        self._exec("UPDATE fixtures SET reminder_sent = 1 WHERE id = ?", (fid,))
+
+    def fixtures_to_finish(self, now: int, after: int = 10800):
+        """ผ่านเวลาแข่งไปแล้ว 3 ชม. แต่ยังไม่มีใครบันทึกผล → ปิดเป็น done"""
+        return self._all("SELECT * FROM fixtures WHERE status = 'scheduled' AND start_ts < ?", (now - after,))
+
+    def fixture_for_result(self, guild_id: int, opponent: str, now: int):
+        """หาแมตช์ในตารางที่ชื่อคู่แข่งตรงกัน (ไม่สนตัวพิมพ์) ใกล้เวลาปัจจุบันที่สุด"""
+        return self._one(
+            "SELECT * FROM fixtures WHERE guild_id = ? AND status = 'scheduled' AND lower(opponent) = lower(?)"
+            " AND start_ts <= ? ORDER BY ABS(start_ts - ?) LIMIT 1", (guild_id, opponent.strip(), now + 21600, now))
+
+    def link_fixture_result(self, fid: int, match_id: int) -> None:
+        self._exec("UPDATE fixtures SET status = 'done', result_match_id = ? WHERE id = ?", (match_id, fid))
+        self._exec("UPDATE matches SET fixture_id = ? WHERE id = ?", (fid, match_id))
+
+    def fixture_rsvps(self, fid: int):
+        return self._all("SELECT * FROM fixture_rsvp WHERE fixture_id = ? ORDER BY updated_at", (fid,))
+
+    def set_fixture_rsvp(self, fid: int, user_id: int, name: str, status: str) -> str | None:
+        """กดสถานะเดิมซ้ำ = ยกเลิก → คืนสถานะใหม่ (หรือ None)"""
+        cur = self._one("SELECT status FROM fixture_rsvp WHERE fixture_id = ? AND user_id = ?", (fid, user_id))
+        if cur and cur["status"] == status:
+            self._exec("DELETE FROM fixture_rsvp WHERE fixture_id = ? AND user_id = ?", (fid, user_id))
+            return None
+        self._exec(
+            "INSERT INTO fixture_rsvp (fixture_id, user_id, user_name, status, noshow, updated_at)"
+            " VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT(fixture_id, user_id) DO UPDATE SET"
+            " status = excluded.status, user_name = excluded.user_name, noshow = 0, updated_at = excluded.updated_at",
+            (fid, user_id, name, status, _now()))
+        return status
+
+    def mark_noshow(self, fid: int, user_id: int, flag: bool = True) -> bool:
+        return self._exec("UPDATE fixture_rsvp SET noshow = ? WHERE fixture_id = ? AND user_id = ? AND status = 'ready'",
+                          (1 if flag else 0, fid, user_id)).rowcount > 0
+
+    def attendance(self, guild_id: int, now: int):
+        """[(user_id, ready, noshow)] เฉพาะแมตช์ที่เริ่มไปแล้ว และไม่ถูกยกเลิก"""
+        return self._all(
+            """
+            SELECT r.user_id, COUNT(*) AS ready, SUM(r.noshow) AS noshow
+            FROM fixture_rsvp r JOIN fixtures f ON f.id = r.fixture_id
+            WHERE f.guild_id = ? AND f.status != 'cancelled' AND f.start_ts < ? AND r.status = 'ready'
+            GROUP BY r.user_id
+            """, (guild_id, now))
+
+    def player_attendance(self, guild_id: int, user_id: int, now: int) -> dict:
+        for row in self.attendance(guild_id, now):
+            if row["user_id"] == user_id:
+                ready, ns = row["ready"], row["noshow"] or 0
+                return {"ready": ready, "noshow": ns, "rate": (ready - ns) / ready if ready else None}
+        return {"ready": 0, "noshow": 0, "rate": None}
+
+    def recent_form(self, guild_id: int, n: int = 5) -> dict[int, int]:
+        """คะแนนฟอร์มจาก n แมตช์ล่าสุด: ประตู×3 + แอสซิสต์×2 + MOTM×3"""
+        ids = [r["id"] for r in self._all(
+            "SELECT id FROM matches WHERE guild_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", (guild_id, n))]
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        score: dict[int, int] = {}
+        for r in self._all(f"SELECT user_id, kind, SUM(count) AS c FROM match_events WHERE match_id IN ({marks})"
+                           " GROUP BY user_id, kind", tuple(ids)):
+            score[r["user_id"]] = score.get(r["user_id"], 0) + r["c"] * (3 if r["kind"] == "goal" else 2)
+        for r in self._all(f"SELECT motm_id, COUNT(*) AS c FROM matches WHERE id IN ({marks}) AND motm_id IS NOT NULL"
+                           " GROUP BY motm_id", tuple(ids)):
+            score[r["motm_id"]] = score.get(r["motm_id"], 0) + r["c"] * 3
+        return score
+
+    # ═════════════════════ แผนกสถิติเพิ่มเติม ═════════════════════
+    def period_stats(self, guild_id: int, since: int) -> dict[int, tuple[int, int, int]]:
+        """{user_id: (goals, assists, motm)} นับตั้งแต่เวลา since"""
+        out: dict[int, list[int]] = {}
+        for r in self._all(
+            """SELECT e.user_id, e.kind, SUM(e.count) AS c FROM match_events e JOIN matches m ON m.id = e.match_id
+               WHERE m.guild_id = ? AND m.created_at >= ? GROUP BY e.user_id, e.kind""", (guild_id, since)):
+            out.setdefault(r["user_id"], [0, 0, 0])[0 if r["kind"] == "goal" else 1] += r["c"]
+        for r in self._all("SELECT motm_id, COUNT(*) AS c FROM matches WHERE guild_id = ? AND created_at >= ?"
+                           " AND motm_id IS NOT NULL GROUP BY motm_id", (guild_id, since)):
+            out.setdefault(r["motm_id"], [0, 0, 0])[2] += r["c"]
+        return {k: tuple(v) for k, v in out.items()}
+
+    def matches_since(self, guild_id: int, since: int):
+        return self._all("SELECT * FROM matches WHERE guild_id = ? AND created_at >= ? ORDER BY created_at",
+                         (guild_id, since))
+
+    def opponent_matches(self, guild_id: int, opponent: str):
+        return self._all("SELECT * FROM matches WHERE guild_id = ? AND lower(opponent) = lower(?)"
+                         " ORDER BY created_at DESC, id DESC", (guild_id, opponent.strip()))
+
+    def opponent_scorers(self, guild_id: int, opponent: str):
+        return self._all(
+            """SELECT e.user_id, SUM(e.count) AS goals FROM match_events e JOIN matches m ON m.id = e.match_id
+               WHERE m.guild_id = ? AND lower(m.opponent) = lower(?) AND e.kind = 'goal'
+               GROUP BY e.user_id ORDER BY goals DESC LIMIT 5""", (guild_id, opponent.strip()))
+
+    def opponent_names(self, guild_id: int, prefix: str = "", limit: int = 25):
+        return [r["opponent"] for r in self._all(
+            "SELECT opponent, MAX(created_at) AS t FROM matches WHERE guild_id = ? AND opponent LIKE ?"
+            " GROUP BY lower(opponent) ORDER BY t DESC LIMIT ?", (guild_id, f"%{prefix}%", limit))]
+
+    def match_events_for(self, mid: int):
+        return self._all("SELECT user_id, kind, count FROM match_events WHERE match_id = ?", (mid,))
+
+    # ═════════════════════ LEAGUE ═════════════════════
+    def add_league_game(self, guild_id, home, away, hs, as_, created_by) -> int:
+        return self._exec(
+            "INSERT INTO league_games (guild_id, home, away, home_score, away_score, created_by, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)", (guild_id, home, away, hs, as_, created_by, _now())).lastrowid
+
+    def league_games(self, guild_id: int):
+        return self._all("SELECT * FROM league_games WHERE guild_id = ? ORDER BY created_at, id", (guild_id,))
+
+    def delete_league_game(self, guild_id: int, gid: int) -> bool:
+        return self._exec("DELETE FROM league_games WHERE guild_id = ? AND id = ?", (guild_id, gid)).rowcount > 0
+
+    # ═════════════════════ BOARD / KV ═════════════════════
+    def get_board(self, guild_id: int, kind: str):
+        return self._one("SELECT * FROM board_messages WHERE guild_id = ? AND kind = ?", (guild_id, kind))
+
+    def set_board(self, guild_id: int, kind: str, channel_id: int, message_id: int) -> None:
+        self._exec("INSERT INTO board_messages (guild_id, kind, channel_id, message_id) VALUES (?, ?, ?, ?)"
+                   " ON CONFLICT(guild_id, kind) DO UPDATE SET channel_id = excluded.channel_id,"
+                   " message_id = excluded.message_id", (guild_id, kind, channel_id, message_id))
+
+    def get_kv(self, guild_id: int, key: str) -> str | None:
+        r = self._one("SELECT value FROM kv WHERE guild_id = ? AND key = ?", (guild_id, key))
+        return r["value"] if r else None
+
+    def set_kv(self, guild_id: int, key: str, value: str) -> None:
+        self._exec("INSERT INTO kv (guild_id, key, value) VALUES (?, ?, ?)"
+                   " ON CONFLICT(guild_id, key) DO UPDATE SET value = excluded.value", (guild_id, key, value))
+
+    def known_guilds(self) -> list[int]:
+        rows = self._all("SELECT guild_id FROM matches UNION SELECT guild_id FROM fixtures"
+                         " UNION SELECT guild_id FROM roster UNION SELECT guild_id FROM guild_prefs")
+        return [r["guild_id"] for r in rows]
+
+    # ═════════════════════ POLLS (โหวตนักเตะยอดเยี่ยม) ═════════════════════
+    def add_poll(self, guild_id, channel_id, title, end_ts, created_by, candidates: list[int], lang="th") -> int:
+        pid = self._exec(
+            "INSERT INTO polls (guild_id, channel_id, title, end_ts, created_by, created_at, lang)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)", (guild_id, channel_id, title, end_ts, created_by, _now(), lang)).lastrowid
+        self.conn.executemany("INSERT INTO poll_candidates (poll_id, user_id) VALUES (?, ?)",
+                              [(pid, u) for u in candidates])
+        self.conn.commit()
+        return pid
+
+    def set_poll_message(self, pid: int, message_id: int) -> None:
+        self._exec("UPDATE polls SET message_id = ? WHERE id = ?", (message_id, pid))
+
+    def get_poll(self, pid: int):
+        return self._one("SELECT * FROM polls WHERE id = ?", (pid,))
+
+    def poll_candidates(self, pid: int) -> list[int]:
+        return [r["user_id"] for r in self._all("SELECT user_id FROM poll_candidates WHERE poll_id = ? ORDER BY rowid", (pid,))]
+
+    def cast_vote(self, pid: int, voter_id: int, candidate_id: int) -> None:
+        self._exec("INSERT INTO poll_votes (poll_id, voter_id, candidate_id) VALUES (?, ?, ?)"
+                   " ON CONFLICT(poll_id, voter_id) DO UPDATE SET candidate_id = excluded.candidate_id",
+                   (pid, voter_id, candidate_id))
+
+    def poll_counts(self, pid: int) -> dict[int, int]:
+        return {r["candidate_id"]: r["n"] for r in self._all(
+            "SELECT candidate_id, COUNT(*) AS n FROM poll_votes WHERE poll_id = ? GROUP BY candidate_id", (pid,))}
+
+    def close_poll(self, pid: int) -> None:
+        self._exec("UPDATE polls SET closed = 1 WHERE id = ?", (pid,))
+
+    def polls_to_close(self, now: int):
+        return self._all("SELECT * FROM polls WHERE closed = 0 AND end_ts <= ?", (now,))
+
+    # ═════════════════════ TRYOUT TICKET เพิ่มเติม ═════════════════════
+    def application_by_channel(self, channel_id: int):
+        return self._one("SELECT * FROM applications WHERE channel_id = ? ORDER BY id DESC LIMIT 1", (channel_id,))
+
+    def set_trial(self, app_id: int, ts: int) -> None:
+        self._exec("UPDATE applications SET trial_ts = ?, trial_reminded = 0 WHERE id = ?", (ts, app_id))
+
+    def trials_needing_reminder(self, now: int, lead_seconds: int):
+        return self._all("SELECT * FROM applications WHERE status = 'pending' AND trial_ts IS NOT NULL"
+                         " AND trial_reminded = 0 AND trial_ts - ? <= ? AND trial_ts > ?",
+                         (now, lead_seconds, now - 900))
+
+    def mark_trial_reminded(self, app_id: int) -> None:
+        self._exec("UPDATE applications SET trial_reminded = 1 WHERE id = ?", (app_id,))
+
+    def latest_lineup(self, guild_id: int, size: int | None = None):
+        """ไลน์อัพล่าสุดที่มีคนจองแล้ว (กรองตามจำนวนผู้เล่นรวมโกลได้)"""
+        for row in self._all("SELECT * FROM lineups WHERE guild_id = ? ORDER BY id DESC LIMIT 30", (guild_id,)):
+            slots = self.get_slots(row["id"])
+            if size and len(slots) != size:
+                continue
+            if any(s["user_id"] for s in slots):
+                return row
+        return None
+
+    # ═════════════════════ TRYOUT SLOTS (ให้ผู้สมัครเลือกเวลาทดสอบ) ═════════════════════
+    def add_slot(self, guild_id, start_ts, capacity, note, created_by) -> int:
+        return self._exec("INSERT INTO tryout_slots (guild_id, start_ts, capacity, note, created_by, created_at)"
+                          " VALUES (?, ?, ?, ?, ?, ?)", (guild_id, start_ts, capacity, note, created_by, _now())).lastrowid
+
+    def get_slot(self, sid: int):
+        return self._one("SELECT * FROM tryout_slots WHERE id = ?", (sid,))
+
+    def slots(self, guild_id: int, now: int, limit: int = 25):
+        return self._all("SELECT * FROM tryout_slots WHERE guild_id = ? AND start_ts >= ? ORDER BY start_ts LIMIT ?",
+                         (guild_id, now, limit))
+
+    def delete_slot(self, guild_id: int, sid: int) -> bool:
+        ok_ = self._exec("DELETE FROM tryout_slots WHERE guild_id = ? AND id = ?", (guild_id, sid)).rowcount > 0
+        if ok_:
+            self._exec("DELETE FROM tryout_bookings WHERE slot_id = ?", (sid,))
+        return ok_
+
+    def slot_bookings(self, sid: int, active_only: bool = False):
+        extra = " AND status IN ('requested', 'approved')" if active_only else ""
+        return self._all(f"SELECT * FROM tryout_bookings WHERE slot_id = ?{extra} ORDER BY created_at", (sid,))
+
+    def slot_taken(self, sid: int) -> int:
+        return self._one("SELECT COUNT(*) AS n FROM tryout_bookings WHERE slot_id = ?"
+                         " AND status IN ('requested', 'approved')", (sid,))["n"]
+
+    def open_slots(self, guild_id: int, now: int, app_id: int):
+        """ช่วงเวลาที่ยังว่างและใบสมัครนี้ยังไม่ได้จอง"""
+        return [r for r in self.slots(guild_id, now + 600) if self.slot_taken(r["id"]) < r["capacity"]
+                and not self._one("SELECT 1 FROM tryout_bookings WHERE slot_id = ? AND app_id = ?"
+                                  " AND status IN ('requested', 'approved')", (r["id"], app_id))]
+
+    def active_booking(self, app_id: int):
+        return self._one("SELECT * FROM tryout_bookings WHERE app_id = ? AND status IN ('requested', 'approved')"
+                         " ORDER BY created_at DESC LIMIT 1", (app_id,))
+
+    def get_booking(self, sid: int, app_id: int):
+        return self._one("SELECT * FROM tryout_bookings WHERE slot_id = ? AND app_id = ?", (sid, app_id))
+
+    def book_slot(self, sid: int, app_id: int, user_id: int) -> None:
+        self._exec("UPDATE tryout_bookings SET status = 'cancelled' WHERE app_id = ?"
+                   " AND status IN ('requested', 'approved')", (app_id,))
+        self._exec("INSERT INTO tryout_bookings (slot_id, app_id, user_id, status, created_at) VALUES (?, ?, ?, 'requested', ?)"
+                   " ON CONFLICT(slot_id, app_id) DO UPDATE SET status = 'requested', created_at = excluded.created_at",
+                   (sid, app_id, user_id, _now()))
+
+    def set_booking_status(self, sid: int, app_id: int, status: str) -> None:
+        self._exec("UPDATE tryout_bookings SET status = ? WHERE slot_id = ? AND app_id = ?", (status, sid, app_id))
+
+    # ═════════════════════ BACKUP ═════════════════════
+    def backup_to(self, path: str) -> None:
+        dest = sqlite3.connect(path)
+        try:
+            self.conn.backup(dest)
+        finally:
+            dest.close()

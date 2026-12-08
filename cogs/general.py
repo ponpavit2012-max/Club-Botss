@@ -16,38 +16,53 @@ from utils.theme import Color, club_name, err, guild_icon, make_embed, ok
 
 # (หัวข้อ ไทย, หัวข้อ EN, เนื้อหา ไทย, เนื้อหา EN)
 HELP_SECTIONS = [
-    ("📋  ไลน์อัพ & เช็กชื่อลงสนาม", "📋  Lineups & squad check-in",
-     "`/lineup` สร้างแผน 4 / 5 / 7 คน (รวมโกล) เช่น `2-2` `3-2-1` ให้นักเตะกดจองตำแหน่งเอง 🔒",
-     "`/lineup` builds a 4 / 5 / 7-a-side (GK included) plan like `2-2` or `3-2-1`; players book their own spot 🔒"),
+    ("📅  ตารางแข่ง & เช็กชื่อ", "📅  Schedule & ready check",
+     "`/schedule` สร้างแมตช์ลีก/สกริม → การ์ดลงห้อง schedule + บอร์ด upcoming-matches 🔒\n"
+     "นักเตะกด ⚽ พร้อมลงสนาม / ❌ ไม่ว่าง · บอทแท็ก @Match Ping ก่อนเริ่ม · ปุ่ม 📋 สร้างไลน์อัพจากคนที่กดพร้อม\n"
+     "`/noshow` บันทึกคนไม่มา 🔒  ·  `/attendance` อันดับความน่าเชื่อถือ",
+     "`/schedule` adds a league match / scrim → card in #schedule + #upcoming-matches board 🔒\n"
+     "Players press ⚽ Ready / ❌ Unavailable · the bot pings @Match Ping before kick-off · 📋 builds a lineup from the Ready list\n"
+     "`/noshow` log a no-show 🔒  ·  `/attendance` reliability leaderboard"),
+    ("🧠  แผนการเล่น & ไลน์อัพ", "🧠  Tactics & lineups",
+     "`/tactic` แผนสำเร็จรูป + ตัวจริง (รูปสนาม) ลงห้อง tactics 🔒\n"
+     "`/lineup` สร้างแผน 4 / 5 / 7 คน (รวมโกล) ให้นักเตะกดจองตำแหน่งเอง 🔒",
+     "`/tactic` posts a preset formation + starting XI (pitch image) to #tactics 🔒\n"
+     "`/lineup` builds a 4 / 5 / 7-a-side (GK included) plan; players book their own spot 🔒"),
     ("📈  ผลแข่ง & สถิติสโมสร", "📈  Results & club stats",
-     "`/result` บันทึกผล + การ์ดสรุปส่งเข้าห้องผลแข่ง 🔒\n"
-     "`/topscorer` อันดับดาวซัลโว / แอสซิสต์ / G+A / MOTM\n"
-     "`/clubstats` ชนะ-เสมอ-แพ้ ประตู ฟอร์ม สตรีค\n"
-     "`/history` ผล 10 นัดล่าสุด  ·  `/result-delete` ลบผลที่ผิด 🔒",
-     "`/result` logs a result + posts a summary card to the results channel 🔒\n"
-     "`/topscorer` leaderboard: goals / assists / G+A / MOTM\n"
-     "`/clubstats` W-D-L, goals, form, streaks\n"
-     "`/history` last 10 results  ·  `/result-delete` remove a wrong result 🔒"),
-    ("🏅  คัดตัวนักเตะ", "🏅  Player tryouts",
-     "`/tryout-panel` โพสต์ป้ายรับสมัครพร้อมปุ่ม 🔒\n"
-     "`/tryout-pass` ผ่าน → ถอด Trialists ใส่ Main Team Players 🔒\n"
-     "`/tryout-fail` ไม่ผ่าน → ถอดยศ + DM แจ้ง 🔒",
-     "`/tryout-panel` posts the sign-up panel with a button 🔒\n"
-     "`/tryout-pass` passed → remove Trialists, add Main Team Players 🔒\n"
-     "`/tryout-fail` not passed → remove role + DM the applicant 🔒"),
-    ("🎮  หาทีมอุ่นเครื่อง", "🎮  Scrim finder",
-     "`/scrim` ประกาศหาคู่ซ้อม + แท็ก @Scrim Ping, มีปุ่มปิดเป็น CLOSED และแจ้งเตือนก่อนเริ่ม 🔒",
-     "`/scrim` posts a scrim request + pings @Scrim Ping; a button marks it CLOSED and players get a reminder 🔒"),
-    ("🏋️  เช็กชื่อซ้อม", "🏋️  Training check-in",
-     "`/training` นัดซ้อม ให้นักเตะกด มา / ไม่แน่ใจ / ไม่ว่าง 🔒",
-     "`/training` schedules training; players reply going / maybe / can't 🔒"),
+     "`/result` บันทึกผล + รูปสกอร์บอร์ด (ใส่คนยิง แอสซิสต์ MOTM คลีนชีต/ผู้รักษาประตู) 🔒 — ปิดแมตช์ใน /schedule ให้เอง\n"
+     "`/topscorer`  ·  `/clubstats`  ·  `/history`  ·  `/result-delete` 🔒\n"
+     "`/h2h` สถิติเจอทีมนั้น  ·  `/league` ตารางลีก  ·  `/league-add` `/league-delete` 🔒\n"
+     "`/digest` สรุปประจำสัปดาห์ 🔒 (โพสต์เองทุกสัปดาห์)",
+     "`/result` logs a result + scoreboard image (scorers, assists, MOTM, clean-sheet keeper) 🔒 — closes the fixture in /schedule\n"
+     "`/topscorer`  ·  `/clubstats`  ·  `/history`  ·  `/result-delete` 🔒\n"
+     "`/h2h` record vs an opponent  ·  `/league` standings  ·  `/league-add` `/league-delete` 🔒\n"
+     "`/digest` weekly digest 🔒 (auto-posted every week)"),
+    ("🏅  คัดตัวนักเตะ (Ticket)", "🏅  Player tryouts (tickets)",
+     "`/setup-tryout` โพสต์ป้ายรับสมัคร + ปุ่ม Apply 🔒 → ผู้สมัครได้ห้องส่วนตัว `tryout-ชื่อ`\n"
+     "ในห้อง: ✅ ผ่าน · ❌ ไม่ผ่าน · 📅 นัดทดสอบ · 🔒 ปิดห้อง (เก็บบันทึกแชท)\n"
+     "🗓️ ผู้สมัครกด **เลือกเวลาทดสอบ** เองจากช่วงที่สตาฟฟ์เปิด → สตาฟฟ์กด รับได้/ไม่ได้\n"
+     "`/tryout-slot-add` เปิดช่วงเวลา  ·  `/tryout-schedule` ดูใครจองช่วงไหน  ·  `/tryout-slot-delete` 🔒\n"
+     "`/tryout-pass` `/tryout-fail` ใช้แทนปุ่มได้ 🔒",
+     "`/setup-tryout` posts the sign-up panel + Apply button 🔒 → each applicant gets a private `tryout-name` room\n"
+     "In the room: ✅ Pass · ❌ Fail · 📅 Book trial · 🔒 Close (chat transcript saved)\n"
+     "🗓️ Applicants press **Pick a trial time** from the slots staff opened → staff accept / decline\n"
+     "`/tryout-slot-add` open a slot  ·  `/tryout-schedule` who booked what  ·  `/tryout-slot-delete` 🔒\n"
+     "`/tryout-pass` `/tryout-fail` work as alternatives to the buttons 🔒"),
+    ("🎮  หาทีมอุ่นเครื่อง & ซ้อม", "🎮  Scrims & training",
+     "`/scrim` ประกาศหาคู่ซ้อม + แท็ก @Scrim Ping 🔒  ·  `/training` นัดซ้อม มา/ไม่แน่ใจ/ไม่ว่าง 🔒",
+     "`/scrim` posts a scrim request + pings @Scrim Ping 🔒  ·  `/training` schedules training (going / maybe / can't) 🔒"),
     ("📜  นักเตะ", "📜  Players",
-     "`/roster` ทำเนียบนักเตะ  ·  `/profile` การ์ดนักเตะ\n"
-     "`/roster-set` `/roster-remove` แก้ทำเนียบ 🔒\n"
+     "`/roster` ทำเนียบ  ·  `/profile` โปรไฟล์  ·  `/card` การ์ดสไตล์ FIFA (รูป)\n"
+     "`/roster-set` `/roster-remove` แก้ทำเนียบ 🔒  ·  `/motm-vote` โหวตนักเตะยอดเยี่ยมประจำเดือน 🔒\n"
      "คลิกขวาที่ชื่อ → Apps → **ดูการ์ดนักเตะ**",
-     "`/roster` squad roster  ·  `/profile` player card\n"
-     "`/roster-set` `/roster-remove` edit the roster 🔒\n"
+     "`/roster` squad  ·  `/profile` profile  ·  `/card` FIFA-style image card\n"
+     "`/roster-set` `/roster-remove` edit the roster 🔒  ·  `/motm-vote` Player of the Month poll 🔒\n"
      "Right-click a name → Apps → **Player Card**"),
+    ("🧰  แอดมิน", "🧰  Admin tools",
+     "`/setup-server` สร้างห้อง/ยศ/สิทธิ์ให้ครบ (ดูตัวอย่างก่อน)  ·  `/role-panel` แผงปุ่มรับยศแจ้งเตือน\n"
+     "`/backup` สำรองฐานข้อมูล (บอทสำรองเองทุกวัน)  ·  `/setup-check` ตรวจการตั้งค่า 🔒",
+     "`/setup-server` creates channels/roles/permissions (preview first)  ·  `/role-panel` self-service ping roles\n"
+     "`/backup` back up the database (auto-backup daily)  ·  `/setup-check` verify the setup 🔒"),
     ("🌐  ภาษา", "🌐  Language",
      "ทุกคำสั่งมีตัวเลือก `language` (ไทย / English) · ตั้งภาษาเริ่มต้นของคุณด้วย `/language`\n"
      "สตาฟฟ์ตั้งภาษาของทั้งเซิร์ฟเวอร์ได้ด้วย `/language scope:Server`",
@@ -118,7 +133,7 @@ class General(commands.Cog):
         for key, (keyword, _) in config.CHANNELS.items():
             ch = find_channel(guild, key)
             if ch is None:
-                optional = key == "app_review"
+                optional = key in config.OPTIONAL_CHANNELS
                 note = tx(lang, " (ไม่บังคับ)", " (optional)") if optional else ""
                 ch_lines.append(f"{'➖' if optional else '❌'} `{keyword}` — {tx(lang, 'ไม่พบ', 'not found')}{note}")
                 problems += 0 if optional else 1
@@ -133,8 +148,10 @@ class General(commands.Cog):
         for key, (name, _) in config.ROLES.items():
             role = find_role(guild, key)
             if role is None:
-                role_lines.append(f"❌ `{name}` — {tx(lang, 'ไม่พบ', 'not found')}")
-                problems += 1
+                optional = key in config.OPTIONAL_ROLES
+                note = tx(lang, " (ไม่บังคับ — ใช้ Main Team Players แทน)", " (optional — Main Team Players is used instead)") if optional else ""
+                role_lines.append(f"{'➖' if optional else '❌'} `{name}` — {tx(lang, 'ไม่พบ', 'not found')}{note}")
+                problems += 0 if optional else 1
             elif role >= me.top_role:
                 role_lines.append(f"⚠️ {role.mention} — " + tx(
                     lang, "อยู่สูงกว่ายศบอท (ลากยศบอทขึ้นไปเหนือยศนี้)",
@@ -144,7 +161,8 @@ class General(commands.Cog):
                 role_lines.append(f"✅ {role.mention}")
 
         perm_lines = []
-        for perm, label in (("manage_roles", "Manage Roles"), ("embed_links", "Embed Links"),
+        for perm, label in (("manage_roles", "Manage Roles"), ("manage_channels", "Manage Channels (tickets)"),
+                            ("embed_links", "Embed Links"), ("attach_files", "Attach Files (images)"),
                             ("send_messages", "Send Messages"), ("mention_everyone", "Mention roles")):
             has = getattr(me.guild_permissions, perm)
             perm_lines.append(f"{'✅' if has else '❌'} {label}")
@@ -159,8 +177,8 @@ class General(commands.Cog):
         embed.add_field(name=tx(lang, "📺  ห้อง", "📺  Channels"), value="\n".join(ch_lines), inline=False)
         embed.add_field(name=tx(lang, "🎭  ยศ", "🎭  Roles"), value="\n".join(role_lines), inline=True)
         embed.add_field(name=tx(lang, "🔑  สิทธิ์บอท", "🔑  Bot permissions"), value="\n".join(perm_lines), inline=True)
-        embed.set_footer(text=tx(lang, "ชื่อห้อง/ยศไม่ตรง? ใส่ ID ในไฟล์ .env ได้เลย",
-                                 "Names don't match? Put the IDs in your .env file"))
+        embed.set_footer(text=tx(lang, "ขาดห้อง/ยศ? ลอง /setup-server · ชื่อไม่ตรง? ใส่ ID ในไฟล์ .env ได้เลย",
+                                 "Missing channels/roles? Try /setup-server · names don't match? Put the IDs in your .env"))
         await send(interaction, embed=embed)
 
 

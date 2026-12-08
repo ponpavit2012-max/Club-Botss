@@ -4,17 +4,22 @@ Match results & club stats (Thai / English)
 """
 from __future__ import annotations
 
+import io
+import time
 from typing import Optional
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils.guild import can_send, find_channel, lang_option, send, staff_only
+from utils import images
+from utils.guild import can_send, find_channel, lang_option, log_event, send, staff_only
 from utils.i18n import bi, resolve, tx
 from utils.parsing import parse_contributions
 from utils.theme import (FORM_ICON, MATCH_TYPES, MEDALS, Color, bar, club_name, err, form_string,
                          guild_icon, make_embed, match_type, ok, outcome, trunc, ts)
+
+_type_label = match_type   # พารามิเตอร์ของ /result ชื่อ match_type ทับฟังก์ชัน จึงเก็บชื่อสำรองไว้
 
 TYPE_CHOICES = [app_commands.Choice(name=f"{i} {en} · {th}", value=k) for k, (i, th, en) in MATCH_TYPES.items()]
 
@@ -50,20 +55,21 @@ def _form(matches, n: int = 5) -> list[str]:
 
 
 def build_result_embed(guild, match, goals, assists, form, author: discord.abc.User,
-                       lang: str = "th") -> discord.Embed:
+                       lang: str = "th", with_image: bool = False) -> discord.Embed:
     o = outcome(match["our_score"], match["their_score"])
     headline = {"W": tx(lang, "🏆  ชนะ!", "🏆  Win!"), "D": tx(lang, "🤝  เสมอ", "🤝  Draw"),
                 "L": tx(lang, "💔  แพ้", "💔  Loss")}[o]
     color = {"W": Color.WIN, "D": Color.DRAW, "L": Color.LOSS}[o]
     icon, type_name = match_type(match["match_type"], lang)
 
-    lines = [
-        f"**{club_name(guild)}**   ⚔️   **{match['opponent']}**",
-        f"# {match['our_score']}  -  {match['their_score']}",
-        f"> {icon} {type_name}   ·   📅 {ts(match['created_at'], 'D')}",
-    ]
+    lines = [f"**{club_name(guild)}**   ⚔️   **{match['opponent']}**"]
+    if not with_image:                      # มีรูปสกอร์บอร์ดแล้ว ไม่ต้องซ้ำตัวเลขใหญ่
+        lines.append(f"# {match['our_score']}  -  {match['their_score']}")
+    lines.append(f"> {icon} {type_name}   ·   📅 {ts(match['created_at'], 'D')}")
     if match["their_score"] == 0:
-        lines.append(tx(lang, "> 🧤 **คลีนชีต!** ไม่เสียประตูเลย", "> 🧤 **Clean sheet!** Didn't concede."))
+        keeper = f" — <@{match['gk_id']}>" if match["gk_id"] else ""
+        lines.append(tx(lang, f"> 🧤 **คลีนชีต!** ไม่เสียประตูเลย{keeper}",
+                        f"> 🧤 **Clean sheet!** Didn't concede.{keeper}"))
 
     embed = make_embed(guild, "MATCH RESULT", title=f"{headline}   ·   FULL TIME",
                        description="\n".join(lines), color=color)
@@ -100,6 +106,7 @@ class Results(commands.Cog):
         assists=bi("Tag assisters, e.g. @Ten @Bas", "แท็กคนจ่าย เช่น @Ten @Bas"),
         motm=bi("Man of the Match (optional)", "Man of the Match (ไม่บังคับ)"),
         note=bi("Notes, e.g. highlights (optional)", "หมายเหตุ เช่น ไฮไลต์ (ไม่บังคับ)"),
+        keeper=bi("Goalkeeper credited with the clean sheet (optional)", "ผู้รักษาประตูที่ได้คลีนชีต (ไม่บังคับ)"),
     )
     @app_commands.choices(match_type=TYPE_CHOICES)
     @lang_option
@@ -108,8 +115,12 @@ class Results(commands.Cog):
                      our_score: app_commands.Range[int, 0, 99], their_score: app_commands.Range[int, 0, 99],
                      match_type: app_commands.Choice[str], scorers: str | None = None,
                      assists: str | None = None, motm: discord.Member | None = None, note: str | None = None,
+                     keeper: discord.Member | None = None,
                      language: Optional[app_commands.Choice[str]] = None):
         lang = resolve(self.db, interaction, language)
+        if keeper and their_score > 0:
+            return await send(interaction, embed=err(tx(
+                lang, "คลีนชีตได้เฉพาะแมตช์ที่ไม่เสียประตู", "A clean sheet needs a 0 for the opponent's score.")))
         goals, unknown_g = parse_contributions(scorers)
         assist_map, unknown_a = parse_contributions(assists)
         if sum(goals.values()) > our_score:
@@ -123,22 +134,52 @@ class Results(commands.Cog):
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
-        mid = self.db.add_match(guild.id, trunc(opponent, 60), our_score, their_score, match_type.value,
+        # เชื่อมกับตารางแข่ง (/schedule) ถ้าชื่อคู่แข่งตรงกัน / link to the schedule when the opponent matches
+        fx = self.db.fixture_for_result(guild.id, opponent, int(time.time()))
+        mid = self.db.add_match(guild.id, trunc(opponent.strip(), 60), our_score, their_score, match_type.value,
                                 motm.id if motm else None, trunc(note, 500) if note else None,
-                                interaction.user.id, goals, assist_map)
+                                interaction.user.id, goals, assist_map,
+                                gk_id=keeper.id if keeper else None, fixture_id=fx["id"] if fx else None)
+        if fx:
+            self.db.link_fixture_result(fx["id"], mid)
         match = self.db.get_match(guild.id, mid)
         form = _form(self.db.matches(guild.id))
-        embed = build_result_embed(guild, match, goals, assist_map, form, interaction.user, lang)
+
+        def nm(uid: int) -> str:
+            m = guild.get_member(uid)
+            return m.display_name if m else "Player"
+
+        png = images.scoreboard_image(
+            club_name(guild), match["opponent"], our_score, their_score, outcome(our_score, their_score),
+            _type_label(match["match_type"], "en")[1], time.strftime("%d %b %Y", time.localtime(match["created_at"])),
+            [(nm(u), n) for u, n in sorted(goals.items(), key=lambda x: -x[1])],
+            [(nm(u), n) for u, n in sorted(assist_map.items(), key=lambda x: -x[1])],
+            nm(motm.id) if motm else None, nm(keeper.id) if keeper else None)
+        embed = build_result_embed(guild, match, goals, assist_map, form, interaction.user, lang, with_image=bool(png))
+        kwargs = {}
+        if png:
+            embed.set_image(url="attachment://result.png")
+            kwargs["file"] = discord.File(io.BytesIO(png), filename="result.png")
 
         key = "scrim_results" if match_type.value in ("scrim", "friendly") else "match_results"
         channel = find_channel(guild, key)
         if not can_send(channel, guild.me):
             channel = interaction.channel
-        msg = await channel.send(embed=embed)
+        msg = await channel.send(embed=embed, **kwargs)
         self.db.set_match_message(mid, channel.id, msg.id)
+        if fx:
+            schedule = self.bot.get_cog("Schedule")
+            if schedule:
+                await schedule.after_result(guild, fx["id"])
+        await log_event(guild, make_embed(
+            guild, "STAFF LOG", color=Color.BRAND, title=f"📈 Result logged · Match #{mid}",
+            description=f"{our_score}-{their_score} vs {match['opponent']} · by {interaction.user.mention}\n{msg.jump_url}"))
 
         notes = [tx(lang, f"บันทึกผล **Match #{mid}** แล้ว → {msg.jump_url}",
                     f"Saved **Match #{mid}** → {msg.jump_url}")]
+        if fx:
+            notes.append(tx(lang, f"🔗 เชื่อมกับตารางแข่ง #{fx['id']} และปิดแมตช์นั้นให้แล้ว",
+                            f"🔗 Linked to schedule #{fx['id']} and closed that fixture."))
         if unknown_g or unknown_a:
             bad = " ".join(unknown_g + unknown_a)
             notes.append(tx(lang,
@@ -150,6 +191,20 @@ class Results(commands.Cog):
                 f"ℹ️ ใส่คนยิง {sum(goals.values())}/{our_score} ลูก (ที่เหลือนับเป็นไม่ระบุ/ทำเข้าประตูตัวเอง)",
                 f"ℹ️ Scorers listed: {sum(goals.values())}/{our_score} (the rest count as unassigned / own goals)."))
         await send(interaction, embed=ok("\n".join(notes)))
+
+    @result.autocomplete("opponent")
+    async def _opponent_ac(self, interaction: discord.Interaction, current: str):
+        names: list[str] = []
+        for r in self.db._all("SELECT opponent FROM fixtures WHERE guild_id = ? AND status = 'scheduled'"
+                              " ORDER BY start_ts LIMIT 10", (interaction.guild_id,)):
+            names.append(r["opponent"])
+        names += self.db.opponent_names(interaction.guild_id, current.strip(), 15)
+        seen, out = set(), []
+        for n in names:
+            if n.lower() not in seen and current.strip().lower() in n.lower():
+                seen.add(n.lower())
+                out.append(app_commands.Choice(name=trunc(n, 100), value=trunc(n, 100)))
+        return out[:25]
 
     # ═════════════ /topscorer ═════════════
     @app_commands.command(
@@ -331,6 +386,9 @@ class Results(commands.Cog):
                 except discord.HTTPException:
                     pass
         info = f"Match #{match_id} ({match['our_score']}-{match['their_score']} vs {match['opponent']})"
+        await log_event(interaction.guild, make_embed(
+            interaction.guild, "STAFF LOG", color=Color.LOSS, title=f"🗑️ Result deleted · {info}",
+            description=f"by {interaction.user.mention}"))
         await send(interaction, embed=ok(tx(lang, f"ลบ {info} และหักสถิติออกแล้ว",
                                             f"Deleted {info} and removed its stats.")))
 

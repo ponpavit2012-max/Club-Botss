@@ -1,0 +1,5 @@
+Loma (Loma.otf, Loma-Bold.otf) — fonts-tlwg
+Copyright 2003 National Electronics and Computer Technology Center (NECTEC), Thai Linux Working Group
+License: GPL-2+ with Font exception (https://www.gnu.org/licenses/gpl-faq.html#FontException)
+Images the bot generates with this font are not covered by the GPL.
+Source: https://linux.thai.net/projects/fonts-tlwg

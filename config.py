@@ -38,20 +38,22 @@ CHANNELS = {
     "tryouts":        ("tryouts",         _int("CH_TRYOUTS")),
     "tryout_results": ("tryout-results",  _int("CH_TRYOUT_RESULTS")),
     "apps":           ("apps",            _int("CH_APPS")),
-    # ห้องที่สตาฟฟ์ใช้ตรวจใบสมัคร (ควรเป็นห้องลับ) — ถ้าไม่มี บอทจะส่งใบสมัครเข้าห้อง apps แทน
-    "app_review":     ("app-review",      _int("CH_APP_REVIEW")),
     "scrims":         ("scrims",          _int("CH_SCRIMS")),
     "schedule":       ("schedule",        _int("CH_SCHEDULE")),
-    "upcoming_matches": ("upcoming-matches", _int("CH_UPCOMING_MATCHES")),
+    "upcoming":       ("upcoming-matches", _int("CH_UPCOMING") or _int("CH_UPCOMING_MATCHES")),
+    # ห้องลับของสตาฟฟ์ — เก็บ log (ไม่บังคับ) / private staff log room (optional)
+    "staff_log":      ("staff-log",       _int("CH_STAFF_LOG")),
 }
+OPTIONAL_CHANNELS = {"staff_log", "apps"}      # apps = ของเก่า (ตอนนี้ใช้ห้อง ticket ส่วนตัวแทน) / legacy, tickets replace it
 
 # ───────────────────────── ยศ ─────────────────────────
 ROLES = {
     "trialist":   ("Trialists",         _int("ROLE_TRIALIST")),
     "main_team":  ("Main Team Players", _int("ROLE_MAIN_TEAM")),
     "scrim_ping": ("Scrim Ping",        _int("ROLE_SCRIM_PING")),
-    "match_ping": ("Match Ping",        _int("ROLE_MATCH_PING")),
+    "match_ping": ("Match Ping",        _int("ROLE_MATCH_PING")),   # ไม่มี = ใช้ Main Team Players แทน
 }
+OPTIONAL_ROLES = {"match_ping"}
 
 # ใครมียศที่ "ชื่อมีคำเหล่านี้" (ไม่สนตัวพิมพ์เล็ก/ใหญ่) ถือเป็นสตาฟฟ์ — แอดมินเป็นสตาฟฟ์เสมอ
 STAFF_ROLE_KEYWORDS = [
@@ -62,6 +64,16 @@ STAFF_ROLE_KEYWORDS = [
 
 # ───────────────────────── ค่าเริ่มต้นของระบบ ─────────────────────────
 SCRIM_REMINDER_MINUTES = _int("SCRIM_REMINDER_MINUTES", 15)
+SCHEDULE_REMINDER_MINUTES = _int("SCHEDULE_REMINDER_MINUTES", 30)   # แจ้งเตือนก่อนแข่ง / reminder lead time
+# ห้องใบสมัครส่วนตัว (Ticket): หมวดที่ชื่อมีคำนี้ หรือใส่ CATEGORY_TICKETS เป็น ID
+TICKET_CATEGORY = os.getenv("TICKET_CATEGORY", "tickets").strip().lower()
+TICKET_CATEGORY_ID = _int("CATEGORY_TICKETS")
+BACKUP_DIR = os.getenv("BACKUP_DIR", "backups")
+BACKUP_KEEP = _int("BACKUP_KEEP", 7)                 # เก็บไฟล์สำรองล่าสุดกี่ไฟล์
+DIGEST_WEEKDAY = _int("DIGEST_WEEKDAY", 0)           # สรุปประจำสัปดาห์: 0 = จันทร์
+DIGEST_ENABLED = _int("DIGEST_ENABLED", 1) == 1       # โพสต์สรุปประจำสัปดาห์อัตโนมัติ (0 = ปิด)
+DIGEST_HOUR = _int("DIGEST_HOUR", 9)                 # ... เวลากี่โมง (ตามโซนเวลาบอท)
+CLUB_TEAM_NAME = os.getenv("CLUB_TEAM_NAME", "").strip()   # ชื่อทีมเราในตารางลีก (ว่าง = ชื่อเซิร์ฟเวอร์)
 # ภาษาเริ่มต้นของบอท: th หรือ en (ผู้ใช้เปลี่ยนเองได้ด้วย /language หรือเลือก language ในแต่ละคำสั่ง)
 DEFAULT_LANG = os.getenv("DEFAULT_LANG", "th").strip().lower()
 if DEFAULT_LANG not in ("th", "en"):
