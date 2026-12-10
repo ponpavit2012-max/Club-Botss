@@ -26,8 +26,10 @@ from utils.theme import MEDALS, Color, bar, club_name, err, make_embed, ok, trun
 log = logging.getLogger("clubbot.schedule")
 
 TYPES = {  # key: (icon, ไทย, English, สี)
-    "league": ("🏆", "แมตช์ลีก", "League Match", Color.GOLD),
-    "scrim":  ("🎮", "สกริม", "Scrim", Color.BRAND),
+    "league":   ("🏆", "แมตช์ลีก", "League Match", Color.GOLD),
+    "cup":      ("🏅", "ทัวร์นาเมนต์", "Tournament", Color.GOLD),
+    "friendly": ("🤝", "กระชับมิตร", "Friendly", Color.GOLD),
+    "scrim":    ("🎮", "สกริม", "Scrim", Color.GOLD),
 }
 TYPE_CHOICES = [app_commands.Choice(name=f"{i} {en} · {th}", value=k) for k, (i, th, en, _) in TYPES.items()]
 STATUS = {
@@ -49,41 +51,45 @@ def _size(mode: str | None) -> int:
 
 
 def type_label(key: str, lang: str) -> tuple[str, str]:
-    icon, th, en, _ = TYPES[key]
+    icon, th, en, _ = TYPES.get(key, TYPES["scrim"])
     return icon, tx(lang, th, en)
 
 
 # ═════════════════════ หน้าตา / Look ═════════════════════
 def build_embed(guild, fx, rsvps) -> discord.Embed:
+    """การ์ดตารางแข่งแบบเดิม — ไม่จำกัดจำนวนคน / the original open RSVP card (no player cap)"""
     lang = _lang(fx)
     icon, label = type_label(fx["match_type"], lang)
-    th_s, en_s = STATUS[fx["status"]]
-    color = TYPES[fx["match_type"]][3] if fx["status"] == "scheduled" else Color.MUTED
-    embed = make_embed(
-        guild, "MATCH SCHEDULE", color=color,
-        title=f"{icon}  {label}  ·  vs {fx['opponent']}",
-        description=f"> {tx(lang, th_s, en_s)}")
-    embed.add_field(name=tx(lang, "🕘  เวลาแข่ง", "🕘  Kick-off"),
-                    value=f"{ts(fx['start_ts'], 'F')}\n{ts(fx['start_ts'], 'R')}", inline=True)
+    color = TYPES.get(fx["match_type"], TYPES["scrim"])[3] if fx["status"] == "scheduled" else Color.MUTED
+    if fx["status"] == "scheduled":
+        desc = tx(lang, "เตรียมพร้อมสำหรับวันแข่ง! รายละเอียดด้านล่าง", "Get ready for match day! Match details are below.")
+    else:
+        th_s, en_s = STATUS[fx["status"]]
+        desc = tx(lang, th_s, en_s)
+    embed = make_embed(guild, "MATCH SCHEDULE", color=color, title=f"⚽  {fx['opponent']}", description=desc)
+
+    mode_txt = "—"
     if fx["mode"]:
-        embed.add_field(name=tx(lang, "🎯  โหมด", "🎯  Mode"), value=f"**{fx['mode']}**", inline=True)
+        mode_txt = fx["mode"] + (" Include GK" if _size(fx["mode"]) >= 3 else "")
     if fx["formation"]:
-        embed.add_field(name=tx(lang, "📋  แผน", "📋  Formation"), value=f"`{fx['formation']}`", inline=True)
-    embed.add_field(name=tx(lang, "📣  ผู้จัด", "📣  Set by"), value=f"<@{fx['created_by']}>", inline=True)
+        mode_txt += f"\n`{fx['formation']}`"
+    embed.add_field(name=tx(lang, "🏷️  ประเภทแมตช์", "🏷️  Match type"), value=f"{icon} {label}", inline=True)
+    embed.add_field(name=tx(lang, "🕒  วัน & เวลา", "🕒  Date & time"),
+                    value=f"{ts(fx['start_ts'], 'F')}\n{ts(fx['start_ts'], 'R')}", inline=True)
+    embed.add_field(name=tx(lang, "🧠  โหมด / แผนการเล่น", "🧠  Mode / game plan"), value=mode_txt, inline=True)
     if fx["note"]:
         embed.add_field(name=tx(lang, "📝  รายละเอียด", "📝  Details"), value=fx["note"], inline=False)
 
     ready = [r for r in rsvps if r["status"] == "ready"]
     no = [r for r in rsvps if r["status"] == "no"]
-    size = _size(fx["mode"])
-    ready_txt = "\n".join(f"<@{r['user_id']}>" + (" 🚫" if r["noshow"] else "") for r in ready[:20]) or "—"
-    no_txt = "\n".join(f"<@{r['user_id']}>" for r in no[:20]) or "—"
-    embed.add_field(
-        name=f"⚽  {tx(lang, 'พร้อมลงสนาม', 'Ready')}  `{bar(min(len(ready), size), size, size)}`  {len(ready)}/{size}",
-        value=ready_txt, inline=True)
+    ready_txt = "\n".join(f"<@{r['user_id']}>" + (" 🚫" if r["noshow"] else "") for r in ready[:30]) or "—"
+    no_txt = "\n".join(f"<@{r['user_id']}>" for r in no[:30]) or "—"
+    embed.add_field(name=f"⚽  {tx(lang, 'พร้อมลงสนาม', 'Ready')} ({len(ready)})", value=ready_txt, inline=True)
     embed.add_field(name=f"❌  {tx(lang, 'ไม่ว่าง', 'Unavailable')} ({len(no)})", value=no_txt, inline=True)
-    embed.set_footer(text=f"Fixture #{fx['id']}  •  " + (
-        tx(lang, "กดปุ่มเพื่อยืนยัน · กดซ้ำเพื่อยกเลิก", "Press a button to confirm · press again to undo")
+    embed.add_field(name=tx(lang, "📊  สถานะการตอบ", "📊  RSVP status"),
+                    value=tx(lang, f"ตอบแล้ว {len(rsvps)} คน", f"{len(rsvps)} responses"), inline=True)
+    embed.set_footer(text=f"Match #{fx['id']}  •  " + (
+        tx(lang, "กดปุ่มเพื่ออัปเดต RSVP ของคุณ", "Use the buttons to update your RSVP")
         if fx["status"] == "scheduled" else tx(lang, "ปิดแล้ว", "Closed")))
     return embed
 
@@ -243,10 +249,6 @@ class Schedule(commands.Cog):
         user = interaction.user
 
         if act in ("ready", "no"):
-            main_role = find_role(interaction.guild, "main_team")
-            if main_role and main_role not in getattr(user, "roles", []) and not is_staff(user):
-                return await send(interaction, embed=err(tx(
-                    lang, "ปุ่มนี้สำหรับนักเตะ **Main Team** เท่านั้น", "This is for **Main Team** players only.")))
             self.db.set_fixture_rsvp(fid, user.id, user.display_name, act)
             return await self.refresh_card(interaction, fid)
         if not is_staff(user) and user.id != fx["created_by"]:
@@ -317,31 +319,29 @@ class Schedule(commands.Cog):
         channel = find_channel(guild, "upcoming")
         if not can_send(channel, guild.me):
             return
-        lang = guild_lang(self.db, guild)
+        lang = "en"   # บอร์ดสาธารณะใช้ภาษาอังกฤษเสมอ / the public board is always English
         fixtures = self.db.upcoming_fixtures(guild.id, _now(), limit=6)
-        embed = make_embed(guild, "UPCOMING MATCHES", color=Color.GOLD,
-                           title=tx(lang, "⏳  แมตช์ถัดไป", "⏳  Upcoming matches"))
+        embed = make_embed(guild, "UPCOMING MATCHES", color=Color.GOLD, title="⏳  Upcoming matches")
         if not fixtures:
-            embed.description = tx(lang, "ยังไม่มีคิวแข่ง — สตาฟฟ์สร้างได้ด้วย `/schedule`",
-                                   "No matches scheduled — staff can add one with `/schedule`")
+            embed.description = "No matches scheduled yet — staff can add one with `/schedule`"
         else:
             nxt = fixtures[0]
             icon, label = type_label(nxt["match_type"], lang)
             ready = sum(1 for r in self.db.fixture_rsvps(nxt["id"]) if r["status"] == "ready")
             link = f"https://discord.com/channels/{nxt['guild_id']}/{nxt['channel_id']}/{nxt['message_id']}"
             embed.description = (
-                f"**{tx(lang, 'ถัดไป', 'NEXT')}**\n# {icon} vs {nxt['opponent']}\n"
+                f"**NEXT**\n# {icon} vs {nxt['opponent']}\n"
                 f"🕘 {ts(nxt['start_ts'], 'F')}  ·  {ts(nxt['start_ts'], 'R')}\n"
                 f"> {label}" + (f" · {nxt['mode']}" if nxt["mode"] else "") +
-                f" · ⚽ {ready}/{_size(nxt['mode'])} " + tx(lang, "พร้อม", "ready") + f" · [{tx(lang, 'ยืนยันตัว', 'confirm')}]({link})")
+                f" · ⚽ {ready} ready · [RSVP]({link})")
             rest = []
             for fx in fixtures[1:]:
                 i, _ = type_label(fx["match_type"], lang)
                 rest.append(f"{i} **{trunc(fx['opponent'], 22)}** — {ts(fx['start_ts'], 'f')} ({ts(fx['start_ts'], 'R')})"
                             f"  [↗](https://discord.com/channels/{fx['guild_id']}/{fx['channel_id']}/{fx['message_id']})")
             if rest:
-                embed.add_field(name=tx(lang, "📅  คิวต่อไป", "📅  After that"), value="\n".join(rest), inline=False)
-        embed.set_footer(text=tx(lang, "อัปเดตอัตโนมัติจาก /schedule", "Updated automatically from /schedule"))
+                embed.add_field(name="📅  After that", value="\n".join(rest), inline=False)
+        embed.set_footer(text="Updated automatically from /schedule")
 
         board = self.db.get_board(guild.id, "upcoming")
         if board and board["channel_id"] == channel.id:
@@ -417,6 +417,11 @@ class Schedule(commands.Cog):
     @scheduler.before_loop
     async def _wait_ready(self):
         await self.bot.wait_until_ready()
+        for guild in self.bot.guilds:          # รีเฟรชบอร์ด upcoming ตอนบอทเปิด (ให้เป็นข้อความอังกฤษใหม่)
+            try:
+                await self.refresh_board(guild)
+            except Exception:
+                log.exception("startup board refresh failed for %s", guild.id)
 
     # ═════════════ /noshow & /attendance ═════════════
     @app_commands.command(

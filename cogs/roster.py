@@ -133,17 +133,28 @@ class Roster(commands.Cog):
         await send(interaction, embed=ok(tx(lang, f"อัปเดตข้อมูล {member.mention} ในทำเนียบนักเตะแล้ว",
                                             f"Updated {member.mention} on the squad roster.")))
 
-    @app_commands.command(name="roster-remove", description=bi("Remove a player from the roster", "เอานักเตะออกจากทำเนียบ"))
-    @app_commands.describe(member=bi("Player", "นักเตะ"),
+    @app_commands.command(name="roster-remove", description=bi("Remove a player from the roster (even if they left the server)", "เอานักเตะออกจากทำเนียบ (แม้ออกจากเซิร์ฟเวอร์ไปแล้ว)"))
+    @app_commands.describe(player=bi("Pick from the roster — includes people who left", "เลือกจากทำเนียบ — รวมคนที่ออกจากเซิร์ฟเวอร์ไปแล้ว"),
                            remove_role=bi("Also remove the Main Team Players role?", "ถอดยศ Main Team Players ด้วยไหม"))
     @lang_option
     @staff_only()
-    async def roster_remove(self, interaction: discord.Interaction, member: discord.Member,
+    async def roster_remove(self, interaction: discord.Interaction, player: str,
                             remove_role: bool = False, language: Optional[app_commands.Choice[str]] = None):
         lang = resolve(self.db, interaction, language)
-        removed = self.db.remove_roster(interaction.guild_id, member.id)
+        digits = "".join(ch for ch in player if ch.isdigit())          # รับทั้ง ID จาก autocomplete และ <@id> ที่พิมพ์เอง
+        if not digits:
+            return await send(interaction, embed=err(tx(lang, "เลือกชื่อจากรายการที่ขึ้นมา", "Pick a name from the list.")))
+        user_id = int(digits)
+        member = interaction.guild.get_member(user_id)
+        if member is None and remove_role:          # บอทไม่ได้เปิด members intent → ถามเซิร์ฟเวอร์ตรงๆ
+            try:
+                member = await interaction.guild.fetch_member(user_id)
+            except discord.HTTPException:
+                member = None
+        removed = self.db.remove_roster(interaction.guild_id, user_id)
+        who = f"<@{user_id}>"
         note = ""
-        if remove_role:
+        if remove_role and member:
             role = find_role(interaction.guild, "main_team")
             if role and role in member.roles:
                 try:
@@ -154,10 +165,57 @@ class Roster(commands.Cog):
                     note = tx(lang, " (⚠️ ถอดยศไม่ได้ — เช็กลำดับยศบอท)",
                               " (⚠️ couldn't remove the role — check the bot's role order)")
         if not removed and not note:
-            return await send(interaction, embed=err(tx(lang, f"{member.mention} ไม่ได้อยู่ในทำเนียบนักเตะ",
-                                                        f"{member.mention} isn't on the squad roster.")))
-        await send(interaction, embed=ok(tx(lang, f"เอา {member.mention} ออกจากทำเนียบแล้ว{note}",
-                                            f"Removed {member.mention} from the roster{note}.")))
+            return await send(interaction, embed=err(tx(lang, f"{who} ไม่ได้อยู่ในทำเนียบนักเตะ",
+                                                        f"{who} isn't on the squad roster.")))
+        await send(interaction, embed=ok(tx(lang, f"เอา {who} ออกจากทำเนียบแล้ว{note}",
+                                            f"Removed {who} from the roster{note}.")))
+
+    @roster_remove.autocomplete("player")
+    async def _roster_player_ac(self, interaction: discord.Interaction, current: str):
+        cur = current.strip().lower()
+        out = []
+        for p in self.db.get_roster(interaction.guild_id):
+            m = interaction.guild.get_member(p["user_id"])
+            name = m.display_name if m else (p["ign"] or str(p["user_id"]))
+            label = name + (f" · #{p['number']}" if p["number"] else "") + (f" · {p['position']}" if p["position"] else "")
+            if cur in label.lower() or cur in str(p["user_id"]):
+                out.append(app_commands.Choice(name=trunc(label, 100), value=str(p["user_id"])))
+        return out[:25]
+
+    @app_commands.command(name="roster-prune", description=bi("Remove everyone who left the server from the roster", "ลบคนที่ออกจากเซิร์ฟเวอร์ไปแล้วออกจากทำเนียบทั้งหมด"))
+    @app_commands.describe(confirm=bi("True = actually delete (blank = preview only)", "True = ลบจริง (ไม่ใส่ = ดูรายชื่อก่อน)"))
+    @lang_option
+    @staff_only()
+    async def roster_prune(self, interaction: discord.Interaction, confirm: bool = False,
+                           language: Optional[app_commands.Choice[str]] = None):
+        lang = resolve(self.db, interaction, language)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        gone = []
+        for p in self.db.get_roster(guild.id):
+            if guild.get_member(p["user_id"]):
+                continue
+            try:                                   # กันแคชไม่ครบ: ถามเซิร์ฟเวอร์ตรงๆ ก่อนตัดสินว่าออกไปแล้ว
+                await guild.fetch_member(p["user_id"])
+            except discord.NotFound:
+                gone.append(p)
+            except discord.HTTPException:
+                continue
+        if not gone:
+            return await send(interaction, embed=ok(tx(lang, "ไม่มีใครที่ออกจากเซิร์ฟเวอร์ไปแล้วในทำเนียบ",
+                                                       "Nobody on the roster has left the server.")))
+        names = "\n".join(f"• <@{p['user_id']}>" + (f" · {trunc(p['ign'], 20)}" if p["ign"] else "") +
+                          (f" · #{p['number']}" if p["number"] else "") for p in gone[:40])
+        if not confirm:
+            return await send(interaction, embed=make_embed(
+                guild, "SQUAD", color=Color.GOLD,
+                title=tx(lang, f"🚪  ออกจากเซิร์ฟเวอร์ไปแล้ว {len(gone)} คน", f"🚪  {len(gone)} player(s) left the server"),
+                description=names + "\n\n" + tx(lang, "รัน `/roster-prune confirm:True` เพื่อลบทั้งหมด",
+                                                  "Run `/roster-prune confirm:True` to remove them all")))
+        for p in gone:
+            self.db.remove_roster(guild.id, p["user_id"])
+        await send(interaction, embed=ok(tx(lang, f"ลบ {len(gone)} คนที่ออกจากเซิร์ฟเวอร์ไปแล้วออกจากทำเนียบแล้ว",
+                                            f"Removed {len(gone)} player(s) who left the server from the roster.")))
 
     # ═════════════ /profile ═════════════
     @app_commands.command(name="profile", description=bi("Player card: number, position, goals, assists, MOTM", "การ์ดนักเตะ: เบอร์ ตำแหน่ง ประตู แอสซิสต์ MOTM"))

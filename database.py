@@ -165,7 +165,7 @@ class Database:
                     "SELECT 1 FROM fixtures WHERE guild_id = ? AND message_id = ?",
                     (old["guild_id"], old["message_id"])).fetchone():
                 continue
-            kind = old["match_type"] if old["match_type"] in ("league", "scrim") else "scrim"
+            kind = old["match_type"] if old["match_type"] in ("league", "cup", "friendly", "scrim") else "scrim"
             fid = self.conn.execute(
                 "INSERT INTO fixtures (guild_id, channel_id, message_id, match_type, opponent, start_ts, note, status,"
                 " created_by, reminder_sent, created_at, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

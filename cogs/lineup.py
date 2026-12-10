@@ -1,5 +1,5 @@
 """
-📋 ระบบจัดแผนการเล่นและเช็กชื่อลงสนาม — /lineup  (Lineup & squad check-in)
+📋 ระบบจัดแผนการเล่น — /lineup  (Lineup · staff เลือกผู้เล่นและตำแหน่งทั้งหมด / staff-managed)
 รองรับเฉพาะ 4 / 5 / 7 คน "รวมโกล" · ปุ่มทุกปุ่มใช้งานได้ต่อแม้บอทรีสตาร์ท (DynamicItem)
 Only 4 / 5 / 7-a-side (GK included). Buttons survive bot restarts.
 """
@@ -38,7 +38,7 @@ def build_embed(guild: discord.Guild, lineup, slots, bench) -> discord.Embed:
     elif filled == total:
         color, status = Color.WIN, tx(lang, "✅ ครบทีม!", "✅ Squad full!")
     else:
-        color, status = Color.BRAND, tx(lang, "🟢 เปิดจองตำแหน่ง", "🟢 Open for booking")
+        color, status = Color.BRAND, tx(lang, "🟢 สตาฟฟ์กำลังจัดตัว", "🟢 Staff is picking the squad")
 
     title = (f"📋  {lineup['title']}" if lineup["title"]
              else tx(lang, f"📋  แผนการเล่น {lineup['formation']}", f"📋  Lineup {lineup['formation']}"))
@@ -71,7 +71,8 @@ def build_embed(guild: discord.Guild, lineup, slots, bench) -> discord.Embed:
                     value=bench_text, inline=False)
 
     tip = (tx(lang, "ไลน์อัพถูกล็อกแล้ว", "Lineup is locked") if lineup["locked"]
-           else tx(lang, "กดปุ่มตำแหน่งเพื่อจอง · กดซ้ำเพื่อยกเลิก", "Tap a position to book · tap again to cancel"))
+           else tx(lang, "สตาฟฟ์เป็นผู้จัดผู้เล่นและตำแหน่ง · กดตำแหน่งเพื่อเลือก/เปลี่ยนคน",
+                   "Staff picks every player and position · tap a position to assign / change"))
     embed.set_footer(text=f"Lineup #{lineup['id']}  •  {tip}")
     return embed
 
@@ -98,9 +99,9 @@ def build_view(lineup, slots) -> discord.ui.View:
             view.add_item(LineupButton(lid, str(s["idx"]), label=label, style=style,
                                        row=row_of[ln], disabled=locked))
 
-    view.add_item(LineupButton(lid, "bench", label=tx(lang, "สำรอง", "Bench"), emoji="🪑",
+    view.add_item(LineupButton(lid, "bench", label=tx(lang, "เพิ่มตัวสำรอง", "Add bench"), emoji="🪑",
                                row=control_row, disabled=locked))
-    view.add_item(LineupButton(lid, "leave", label=tx(lang, "ถอนตัว", "Leave"), emoji="🚪",
+    view.add_item(LineupButton(lid, "leave", label=tx(lang, "เอาออก", "Remove"), emoji="🚪",
                                style=discord.ButtonStyle.danger, row=control_row, disabled=locked))
     view.add_item(LineupButton(
         lid, "lock",
@@ -141,7 +142,7 @@ class Lineup(commands.Cog):
 
     @app_commands.command(
         name="lineup",
-        description=bi("Create a 4/5/7-a-side lineup players can book", "สร้างไลน์อัพ 4/5/7 คน ให้นักเตะกดจอง"))
+        description=bi("Create a 4/5/7-a-side lineup (staff assign players)", "สร้างไลน์อัพ 4/5/7 คน (สตาฟฟ์เป็นคนจัดตัว)"))
     @app_commands.describe(
         size=bi("Players incl. GK: 4, 5 or 7", "จำนวนคนรวมโกล: 4, 5 หรือ 7"),
         formation=bi("e.g. 2-2, 3-2-1 (blank = default)", "แผน เช่น 2-2, 3-2-1 (ว่าง = ค่าเริ่มต้น)"),
@@ -170,8 +171,8 @@ class Lineup(commands.Cog):
         )
         lineup = self.db.get_lineup(lid)
         role = find_role(interaction.guild, "main_team") if ping else None
-        content = (f"{role.mention} " + tx(lang, "📋 ไลน์อัพใหม่มาแล้ว กดจองตำแหน่งได้เลย!",
-                                           "📋 New lineup is up — book your position!")) if role else None
+        content = (f"{role.mention} " + tx(lang, "📋 ไลน์อัพใหม่ — สตาฟฟ์จะจัดตัวผู้เล่นให้!",
+                                           "📋 New lineup — staff will pick the squad!")) if role else None
 
         await interaction.response.send_message(
             content=content,
@@ -196,7 +197,7 @@ class Lineup(commands.Cog):
                     out.append(app_commands.Choice(name=f"⚽ {f}  ({n})", value=f))
         return out[:25]
 
-    # ── ปุ่ม / Buttons ──
+    # ── ปุ่ม / Buttons (สตาฟฟ์เท่านั้น / staff only) ──
     async def handle_button(self, interaction: discord.Interaction, lid: int, key: str) -> None:
         lineup = self.db.get_lineup(lid)
         if not lineup:
@@ -204,53 +205,51 @@ class Lineup(commands.Cog):
                                                         "ไม่พบไลน์อัพนี้แล้ว", "This lineup no longer exists.")))
         lang = _lang(lineup)
         user = interaction.user
-        name = user.display_name
+        if not is_staff(user):
+            return await send(interaction, embed=err(tx(
+                lang, "เฉพาะสตาฟฟ์เท่านั้นที่จัดผู้เล่นและตำแหน่งได้", "Only staff can pick players and positions.")))
         slots = self.db.get_slots(lid)
-        bench = self.db.get_bench(lid)
 
         if key == "lock":
-            if not (is_staff(user) or user.id == lineup["creator_id"]):
-                return await send(interaction, embed=err(tx(
-                    lang, "เฉพาะคนสร้างไลน์อัพหรือสตาฟฟ์เท่านั้นที่ล็อกได้",
-                    "Only the lineup creator or staff can lock it.")))
             self.db.set_lineup_flag(lid, "locked", 0 if lineup["locked"] else 1)
-        elif lineup["locked"]:
+            return await self.refresh(interaction, lid)
+        if lineup["locked"]:
             return await send(interaction, embed=err(tx(
-                lang, "ไลน์อัพนี้ถูกล็อกแล้ว ติดต่อโค้ช/กัปตันถ้าต้องการเปลี่ยน",
-                "This lineup is locked. Ask the coach/captain if you need a change.")))
+                lang, "ไลน์อัพนี้ถูกล็อกอยู่ กดปลดล็อกก่อนถ้าต้องการเปลี่ยน",
+                "This lineup is locked — unlock it first to make changes.")))
+
+        if key == "bench":
+            prompt = tx(lang, "🪑 เลือกผู้เล่นที่จะเพิ่มเข้าตัวสำรอง", "🪑 Pick the players to add to the bench")
+            view = PickView(self, lid, interaction.message, "bench", lang)
         elif key == "leave":
-            if not self.db.lineup_remove_user(lid, user.id):
-                return await send(interaction, embed=err(tx(
-                    lang, "คุณยังไม่ได้อยู่ในไลน์อัพนี้", "You're not in this lineup.")))
-        elif key == "bench":
-            if any(b["user_id"] == user.id for b in bench):
-                self.db.lineup_remove_user(lid, user.id)
-            else:
-                self.db.lineup_add_bench(lid, user.id, name)
+            prompt = tx(lang, "🚪 เลือกผู้เล่นที่จะเอาออกจากไลน์อัพ", "🚪 Pick the players to remove from the lineup")
+            view = PickView(self, lid, interaction.message, "remove", lang)
         elif key.isdigit():
             slot = next((s for s in slots if s["idx"] == int(key)), None)
             if slot is None:
                 return await send(interaction, embed=err(tx(lang, "ไม่พบตำแหน่งนี้", "Position not found.")))
-            if slot["user_id"] == user.id:
-                self.db.lineup_remove_user(lid, user.id)
-            elif slot["user_id"]:
-                return await send(interaction, embed=err(tx(
-                    lang,
-                    f"ตำแหน่ง **{slot['position']}** มี <@{slot['user_id']}> จองไว้แล้ว เลือกตำแหน่งอื่นนะ",
-                    f"**{slot['position']}** is already taken by <@{slot['user_id']}> — pick another spot.")))
-            else:
-                self.db.lineup_set_slot(lid, slot["idx"], user.id, name)
+            now = (tx(lang, f" (ตอนนี้: <@{slot['user_id']}>)", f" (currently <@{slot['user_id']}>)")
+                   if slot["user_id"] else "")
+            prompt = tx(lang, f"📍 เลือกผู้เล่นสำหรับตำแหน่ง **{slot['position']}**{now}",
+                        f"📍 Pick the player for **{slot['position']}**{now}")
+            view = PickView(self, lid, interaction.message, "slot", lang, idx=slot["idx"], filled=bool(slot["user_id"]))
         else:
             return await send(interaction, embed=err(tx(lang, "ปุ่มนี้ใช้ไม่ได้แล้ว", "This button is no longer valid.")))
+        await interaction.response.send_message(prompt, view=view, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
 
+    async def refresh(self, interaction: discord.Interaction, lid: int, message: discord.Message | None = None) -> None:
+        """วาดการ์ดไลน์อัพใหม่ · ถ้าครบทีมครั้งแรกให้ประกาศ / redraw the card; announce the first time it's full"""
         lineup = self.db.get_lineup(lid)
-        slots = self.db.get_slots(lid)
-        bench = self.db.get_bench(lid)
-        await interaction.response.edit_message(
-            embed=build_embed(interaction.guild, lineup, slots, bench), view=build_view(lineup, slots)
-        )
+        slots, bench = self.db.get_slots(lid), self.db.get_bench(lid)
+        embed, view = build_embed(interaction.guild, lineup, slots, bench), build_view(lineup, slots)
+        if message is None:
+            await interaction.response.edit_message(embed=embed, view=view)
+            message = interaction.message
+        else:
+            await message.edit(embed=embed, view=view)
 
-        # ครบทีมครั้งแรก → ประกาศเช็กชื่อ / squad full for the first time → announce
+        lang = _lang(lineup)
         if all(s["user_id"] for s in slots) and not lineup["full_notified"] and not lineup["locked"]:
             self.db.set_lineup_flag(lid, "full_notified", 1)
             players = "  ".join(f"`{s['position']}` <@{s['user_id']}>" for s in slots)
@@ -259,9 +258,64 @@ class Lineup(commands.Cog):
                 title=tx(lang, f"✅  ไลน์อัพ {lineup['formation']} ครบ {len(slots)} คนแล้ว!",
                          f"✅  Lineup {lineup['formation']} is full — {len(slots)} players!"),
                 description=f"{players}\n\n" + tx(lang, "เตรียมตัวลงสนามได้เลย 🔥", "Get ready for kick-off 🔥"),
-                color=Color.WIN,
-            )
-            await interaction.followup.send(embed=done)
+                color=Color.WIN)
+            await message.channel.send(embed=done)
+
+
+class PickView(discord.ui.View):
+    """เมนูเลือกผู้เล่น (เห็นเฉพาะสตาฟฟ์ที่กด) / staff-only player picker shown as an ephemeral message"""
+
+    def __init__(self, cog: Lineup, lid: int, message: discord.Message, mode: str, lang: str,
+                 idx: int | None = None, filled: bool = False):
+        super().__init__(timeout=120)
+        self.cog, self.lid, self.message, self.mode, self.lang, self.idx = cog, lid, message, mode, lang, idx
+        multi = mode in ("bench", "remove")
+        self.select = discord.ui.UserSelect(
+            placeholder=tx(lang, "เลือกผู้เล่น…", "Select player…") if not multi else tx(lang, "เลือกผู้เล่น (หลายคนได้)…", "Select players…"),
+            min_values=1, max_values=10 if multi else 1)
+        self.select.callback = self.on_select
+        self.add_item(self.select)
+        if filled:
+            btn = discord.ui.Button(label=tx(lang, "ปล่อยตำแหน่งว่าง", "Clear this spot"), emoji="🧹",
+                                    style=discord.ButtonStyle.danger)
+            btn.callback = self.on_clear
+            self.add_item(btn)
+
+    async def _finish(self, interaction: discord.Interaction, text: str) -> None:
+        await interaction.response.edit_message(content=text, view=None,
+                                                allowed_mentions=discord.AllowedMentions.none())
+        self.stop()
+        await self.cog.refresh(interaction, self.lid, self.message)
+
+    async def on_select(self, interaction: discord.Interaction) -> None:
+        if not is_staff(interaction.user):
+            return await send(interaction, embed=err(tx(self.lang, "เฉพาะสตาฟฟ์", "Staff only.")))
+        members = [m for m in self.select.values if not m.bot]
+        if not members:
+            return await send(interaction, embed=err(tx(self.lang, "เลือกบอทไม่ได้", "You can't pick a bot.")))
+        db, lid = self.cog.db, self.lid
+        if self.mode == "slot":
+            m = members[0]
+            db.lineup_set_slot(lid, self.idx, m.id, m.display_name)
+            slot = next((s for s in db.get_slots(lid) if s["idx"] == self.idx), None)
+            pos = slot["position"] if slot else "?"
+            text = tx(self.lang, f"✅ ใส่ {m.mention} ที่ตำแหน่ง **{pos}** แล้ว", f"✅ Placed {m.mention} at **{pos}**")
+        elif self.mode == "bench":
+            for m in members:
+                db.lineup_add_bench(lid, m.id, m.display_name)
+            text = tx(self.lang, f"✅ เพิ่มตัวสำรอง {len(members)} คนแล้ว", f"✅ Added {len(members)} to the bench")
+        else:
+            gone = sum(1 for m in members if db.lineup_remove_user(lid, m.id))
+            text = tx(self.lang, f"✅ เอาออก {gone} คนแล้ว", f"✅ Removed {gone} from the lineup")
+        await self._finish(interaction, text)
+
+    async def on_clear(self, interaction: discord.Interaction) -> None:
+        if not is_staff(interaction.user):
+            return await send(interaction, embed=err(tx(self.lang, "เฉพาะสตาฟฟ์", "Staff only.")))
+        slot = next((s for s in self.cog.db.get_slots(self.lid) if s["idx"] == self.idx), None)
+        if slot and slot["user_id"]:
+            self.cog.db.lineup_remove_user(self.lid, slot["user_id"])
+        await self._finish(interaction, tx(self.lang, "✅ ปล่อยตำแหน่งว่างแล้ว", "✅ Spot cleared"))
 
 
 async def setup(bot):

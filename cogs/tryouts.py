@@ -357,12 +357,12 @@ class Tryouts(commands.Cog):
         # 3) หน้าห้อง tryouts: โชว์แค่ชื่อกับตำแหน่ง / public: name + position only
         tryout_ch = find_channel(guild, "tryouts")
         if can_send(tryout_ch, guild.me):
-            glang = guild_lang(self.db, guild)
-            notice = make_embed(
-                guild, "TRYOUTS", color=Color.PURPLE, timestamp=False,
-                description=tx(glang,
-                               f"🏅 **มีผู้สมัครใหม่:** {member.mention} | **ตำแหน่ง:** {trunc(form.position.value.strip(), 30)}",
-                               f"🏅 **New applicant:** {member.mention} | **Position:** {trunc(form.position.value.strip(), 30)}"))
+            notice = make_embed(                     # ประกาศสาธารณะเป็นอังกฤษเสมอ / public notice is always English
+                guild, "TRYOUTS", color=Color.PURPLE, title="🥇  New tryout applicant!",
+                description=(f"Welcome {member.mention} to the **{club_name(guild)}** tryouts!\n"
+                             f"> 📍 Position: {trunc(form.position.value.strip(), 30).upper()}\n"
+                             f"Staff will schedule your tryout in {ticket.mention} 💪"))
+            notice.set_thumbnail(url=member.display_avatar.url)
             await tryout_ch.send(embed=notice)
 
         done = make_embed(
