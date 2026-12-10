@@ -53,10 +53,10 @@ HELP_SECTIONS = [
      "`/scrim` posts a scrim request + pings @Scrim Ping 🔒  ·  `/training` schedules training (going / maybe / can't) 🔒"),
     ("📜  นักเตะ", "📜  Players",
      "`/roster` ทำเนียบ  ·  `/profile` โปรไฟล์  ·  `/card` การ์ดสไตล์ FIFA (รูป)\n"
-     "`/roster-set` `/roster-remove` `/roster-prune` แก้ทำเนียบ (ลบคนที่ออกจากเซิร์ฟเวอร์ได้) 🔒  ·  `/motm-vote` โหวตนักเตะยอดเยี่ยมประจำเดือน 🔒\n"
+     "`/roster-set` `/roster-remove` `/roster-prune` แก้ทำเนียบ (ลบคนที่ออกจากเซิร์ฟเวอร์ได้) 🔒  ·  `/room-create` สร้างห้องคุยส่วนตัว + เพิ่มคน  ·  `/motm-vote` โหวตนักเตะยอดเยี่ยมประจำเดือน 🔒\n"
      "คลิกขวาที่ชื่อ → Apps → **ดูการ์ดนักเตะ**",
      "`/roster` squad  ·  `/profile` profile  ·  `/card` FIFA-style image card\n"
-     "`/roster-set` `/roster-remove` `/roster-prune` edit the roster (incl. people who left) 🔒  ·  `/motm-vote` Player of the Month poll 🔒\n"
+     "`/roster-set` `/roster-remove` `/roster-prune` edit the roster (incl. people who left) 🔒  ·  `/room-create` private room + add people  ·  `/motm-vote` Player of the Month poll 🔒\n"
      "Right-click a name → Apps → **Player Card**"),
     ("🧰  แอดมิน", "🧰  Admin tools",
      "`/setup-server` สร้างห้อง/ยศ/สิทธิ์ให้ครบ (ดูตัวอย่างก่อน)  ·  `/role-panel` แผงปุ่มรับยศแจ้งเตือน\n"

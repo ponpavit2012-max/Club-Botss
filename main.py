@@ -26,6 +26,7 @@ EXTENSIONS = [
     "cogs.scrims",
     "cogs.training",
     "cogs.roster",
+    "cogs.rooms",
     "cogs.schedule",
     "cogs.tryout_schedule",
     "cogs.tactic",
