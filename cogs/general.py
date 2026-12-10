@@ -29,11 +29,11 @@ HELP_SECTIONS = [
      "`/tactic` posts a preset formation + starting XI (pitch image) to #tactics 🔒\n"
      "`/lineup` builds a 4 / 5 / 7-a-side (GK included) plan; players book their own spot 🔒"),
     ("📈  ผลแข่ง & สถิติสโมสร", "📈  Results & club stats",
-     "`/result` บันทึกผล + รูปสกอร์บอร์ด (ใส่คนยิง แอสซิสต์ MOTM คลีนชีต/ผู้รักษาประตู) 🔒 — ปิดแมตช์ใน /schedule ให้เอง\n"
+     "`/result` บันทึกผล (ใส่คนยิง แอสซิสต์ MOTM คลีนชีต/ผู้รักษาประตู) 🔒 — ปิดแมตช์ใน /schedule ให้เอง\n"
      "`/topscorer`  ·  `/clubstats`  ·  `/history`  ·  `/result-delete` 🔒\n"
      "`/h2h` สถิติเจอทีมนั้น  ·  `/league` ตารางลีก  ·  `/league-add` `/league-delete` 🔒\n"
      "`/digest` สรุปประจำสัปดาห์ 🔒 (โพสต์เองทุกสัปดาห์)",
-     "`/result` logs a result + scoreboard image (scorers, assists, MOTM, clean-sheet keeper) 🔒 — closes the fixture in /schedule\n"
+     "`/result` logs a result (scorers, assists, MOTM, clean-sheet keeper) 🔒 — closes the fixture in /schedule\n"
      "`/topscorer`  ·  `/clubstats`  ·  `/history`  ·  `/result-delete` 🔒\n"
      "`/h2h` record vs an opponent  ·  `/league` standings  ·  `/league-add` `/league-delete` 🔒\n"
      "`/digest` weekly digest 🔒 (auto-posted every week)"),
@@ -52,12 +52,12 @@ HELP_SECTIONS = [
      "`/scrim` ประกาศหาคู่ซ้อม + แท็ก @Scrim Ping 🔒  ·  `/training` นัดซ้อม มา/ไม่แน่ใจ/ไม่ว่าง 🔒",
      "`/scrim` posts a scrim request + pings @Scrim Ping 🔒  ·  `/training` schedules training (going / maybe / can't) 🔒"),
     ("📜  นักเตะ", "📜  Players",
-     "`/roster` ทำเนียบ  ·  `/profile` โปรไฟล์  ·  `/card` การ์ดสไตล์ FIFA (รูป)\n"
-     "`/roster-set` `/roster-remove` `/roster-prune` แก้ทำเนียบ (ลบคนที่ออกจากเซิร์ฟเวอร์ได้) 🔒  ·  `/room-create` สร้างห้องคุยส่วนตัว + เพิ่มคน  ·  `/motm-vote` โหวตนักเตะยอดเยี่ยมประจำเดือน 🔒\n"
-     "คลิกขวาที่ชื่อ → Apps → **ดูการ์ดนักเตะ**",
-     "`/roster` squad  ·  `/profile` profile  ·  `/card` FIFA-style image card\n"
-     "`/roster-set` `/roster-remove` `/roster-prune` edit the roster (incl. people who left) 🔒  ·  `/room-create` private room + add people  ·  `/motm-vote` Player of the Month poll 🔒\n"
-     "Right-click a name → Apps → **Player Card**"),
+     "`/roster` ทำเนียบ  ·  `/profile` โปรไฟล์\n"
+     "`/roster-set` `/roster-remove` แก้ทำเนียบ 🔒  ·  `/motm-vote` โหวตนักเตะยอดเยี่ยมประจำเดือน 🔒\n"
+     "คลิกขวาที่ชื่อ → Apps → **ดูการ์ดนักเตะ** (โปรไฟล์)",
+     "`/roster` squad  ·  `/profile` profile\n"
+     "`/roster-set` `/roster-remove` edit the roster 🔒  ·  `/motm-vote` Player of the Month poll 🔒\n"
+     "Right-click a name → Apps → **Player Card** (profile)"),
     ("🧰  แอดมิน", "🧰  Admin tools",
      "`/setup-server` สร้างห้อง/ยศ/สิทธิ์ให้ครบ (ดูตัวอย่างก่อน)  ·  `/role-panel` แผงปุ่มรับยศแจ้งเตือน\n"
      "`/backup` สำรองฐานข้อมูล (บอทสำรองเองทุกวัน)  ·  `/setup-check` ตรวจการตั้งค่า 🔒",

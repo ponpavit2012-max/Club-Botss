@@ -357,12 +357,12 @@ class Tryouts(commands.Cog):
         # 3) หน้าห้อง tryouts: โชว์แค่ชื่อกับตำแหน่ง / public: name + position only
         tryout_ch = find_channel(guild, "tryouts")
         if can_send(tryout_ch, guild.me):
-            notice = make_embed(                     # ประกาศสาธารณะเป็นอังกฤษเสมอ / public notice is always English
-                guild, "TRYOUTS", color=Color.PURPLE, title="🥇  New tryout applicant!",
-                description=(f"Welcome {member.mention} to the **{club_name(guild)}** tryouts!\n"
-                             f"> 📍 Position: {trunc(form.position.value.strip(), 30).upper()}\n"
-                             f"Staff will schedule your tryout in {ticket.mention} 💪"))
-            notice.set_thumbnail(url=member.display_avatar.url)
+            glang = guild_lang(self.db, guild)
+            notice = make_embed(
+                guild, "TRYOUTS", color=Color.PURPLE, timestamp=False,
+                description=tx(glang,
+                               f"🏅 **มีผู้สมัครใหม่:** {member.mention} | **ตำแหน่ง:** {trunc(form.position.value.strip(), 30)}",
+                               f"🏅 **New applicant:** {member.mention} | **Position:** {trunc(form.position.value.strip(), 30)}"))
             await tryout_ch.send(embed=notice)
 
         done = make_embed(
@@ -492,15 +492,7 @@ class Tryouts(commands.Cog):
         channel = find_channel(guild, "tryout_results")
         if not can_send(channel, guild.me):
             channel = interaction.channel
-        file = None
-        try:  # การ์ดนักเตะใบแรก (ถ้ามี Pillow) / first player card, if Pillow is installed
-            from utils.cardbuild import build_card_file
-            file = await build_card_file(self.db, guild, member, lang)
-            if file:
-                embed.set_image(url="attachment://card.png")
-        except Exception:
-            log.exception("could not build the player card")
-        msg = await channel.send(content=member.mention, embed=embed, **({"file": file} if file else {}))
+        msg = await channel.send(content=member.mention, embed=embed)
         await log_event(guild, make_embed(
             guild, "STAFF LOG", color=Color.WIN, title="✅ Tryout passed",
             description=f"{member.mention} → Main Team · by {interaction.user.mention}\n{msg.jump_url}"))

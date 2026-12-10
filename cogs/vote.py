@@ -3,7 +3,7 @@
 
 ผู้เข้าชิง = คนที่มีผลงานสูงสุดในช่วงที่เลือก (ประตู×3 + แอสซิสต์×2 + MOTM×3) หรือแท็กเองก็ได้
 เมนูเลือกใช้ต่อได้แม้บอทรีสตาร์ท · 1 คน 1 โหวต (เปลี่ยนใจได้จนกว่าจะปิด) · โหวตตัวเองไม่ได้ · เห็นเฉพาะจำนวนโหวต
-หมดเวลา/สตาฟฟ์กดปิด → ประกาศผู้ชนะพร้อมการ์ดนักเตะ
+หมดเวลา/สตาฟฟ์กดปิด → ประกาศผู้ชนะ
 """
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from utils import cardbuild
 from utils.guild import (can_send, find_channel, find_role, guild_lang, is_staff, lang_option, log_event, send,
                          staff_only)
 from utils.i18n import bi, norm, resolve, tx
@@ -257,13 +256,7 @@ class Vote(commands.Cog):
             description=tx(lang, f"ผู้ชนะ: {names}\nด้วยคะแนนโหวต **{top}** เสียง — ขอแสดงความยินดี! 🎉",
                            f"Winner: {names}\nwith **{top}** vote(s) — congratulations! 🎉")
             + (tx(lang, "\n_(คะแนนเท่ากัน ได้ร่วมกัน)_", "\n_(tied — shared award)_") if len(winners) > 1 else ""))
-        kwargs = {}
-        if len(winners) == 1 and (member := guild.get_member(winners[0])):
-            card = await cardbuild.build_card_file(self.db, guild, member, lang)
-            if card:
-                embed.set_image(url="attachment://card.png")
-                kwargs["file"] = card
-        await channel.send(content=names, embed=embed, allowed_mentions=discord.AllowedMentions(users=True), **kwargs)
+        await channel.send(content=names, embed=embed, allowed_mentions=discord.AllowedMentions(users=True))
         await log_event(guild, make_embed(guild, "STAFF LOG", color=Color.GOLD,
                                           title=f"🏅 MOTM poll #{pid} closed", description=f"{names} · {top} vote(s)"))
 

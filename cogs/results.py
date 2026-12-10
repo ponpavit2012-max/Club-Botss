@@ -4,7 +4,6 @@ Match results & club stats (Thai / English)
 """
 from __future__ import annotations
 
-import io
 import time
 from typing import Optional
 
@@ -12,7 +11,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import images
 from utils.guild import can_send, find_channel, lang_option, log_event, send, staff_only
 from utils.i18n import bi, resolve, tx
 from utils.parsing import parse_contributions
@@ -55,16 +53,15 @@ def _form(matches, n: int = 5) -> list[str]:
 
 
 def build_result_embed(guild, match, goals, assists, form, author: discord.abc.User,
-                       lang: str = "th", with_image: bool = False) -> discord.Embed:
+                       lang: str = "th") -> discord.Embed:
     o = outcome(match["our_score"], match["their_score"])
     headline = {"W": tx(lang, "🏆  ชนะ!", "🏆  Win!"), "D": tx(lang, "🤝  เสมอ", "🤝  Draw"),
                 "L": tx(lang, "💔  แพ้", "💔  Loss")}[o]
     color = {"W": Color.WIN, "D": Color.DRAW, "L": Color.LOSS}[o]
     icon, type_name = match_type(match["match_type"], lang)
 
-    lines = [f"**{club_name(guild)}**   ⚔️   **{match['opponent']}**"]
-    if not with_image:                      # มีรูปสกอร์บอร์ดแล้ว ไม่ต้องซ้ำตัวเลขใหญ่
-        lines.append(f"# {match['our_score']}  -  {match['their_score']}")
+    lines = [f"**{club_name(guild)}**   ⚔️   **{match['opponent']}**",
+             f"# {match['our_score']}  -  {match['their_score']}"]
     lines.append(f"> {icon} {type_name}   ·   📅 {ts(match['created_at'], 'D')}")
     if match["their_score"] == 0:
         keeper = f" — <@{match['gk_id']}>" if match["gk_id"] else ""
@@ -145,27 +142,13 @@ class Results(commands.Cog):
         match = self.db.get_match(guild.id, mid)
         form = _form(self.db.matches(guild.id))
 
-        def nm(uid: int) -> str:
-            m = guild.get_member(uid)
-            return m.display_name if m else "Player"
-
-        png = images.scoreboard_image(
-            club_name(guild), match["opponent"], our_score, their_score, outcome(our_score, their_score),
-            _type_label(match["match_type"], "en")[1], time.strftime("%d %b %Y", time.localtime(match["created_at"])),
-            [(nm(u), n) for u, n in sorted(goals.items(), key=lambda x: -x[1])],
-            [(nm(u), n) for u, n in sorted(assist_map.items(), key=lambda x: -x[1])],
-            nm(motm.id) if motm else None, nm(keeper.id) if keeper else None)
-        embed = build_result_embed(guild, match, goals, assist_map, form, interaction.user, lang, with_image=bool(png))
-        kwargs = {}
-        if png:
-            embed.set_image(url="attachment://result.png")
-            kwargs["file"] = discord.File(io.BytesIO(png), filename="result.png")
+        embed = build_result_embed(guild, match, goals, assist_map, form, interaction.user, lang)
 
         key = "scrim_results" if match_type.value in ("scrim", "friendly") else "match_results"
         channel = find_channel(guild, key)
         if not can_send(channel, guild.me):
             channel = interaction.channel
-        msg = await channel.send(embed=embed, **kwargs)
+        msg = await channel.send(embed=embed)
         self.db.set_match_message(mid, channel.id, msg.id)
         if fx:
             schedule = self.bot.get_cog("Schedule")
