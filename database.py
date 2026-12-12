@@ -120,6 +120,51 @@ CREATE TABLE IF NOT EXISTS tryout_bookings (
     status TEXT NOT NULL DEFAULT 'requested', created_at INTEGER NOT NULL,
     PRIMARY KEY (slot_id, app_id)
 );
+CREATE TABLE IF NOT EXISTS matchday_hubs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
+    opponent TEXT NOT NULL, match_type TEXT NOT NULL, start_ts INTEGER NOT NULL,
+    mode TEXT, formation TEXT, note TEXT, checkin_open INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'scheduled', created_by INTEGER NOT NULL, created_at INTEGER NOT NULL, lang TEXT NOT NULL DEFAULT 'th'
+);
+CREATE TABLE IF NOT EXISTS matchday_rsvps (
+    matchday_id INTEGER NOT NULL, user_id INTEGER NOT NULL, display_name TEXT,
+    status TEXT NOT NULL CHECK(status IN ('ready','no')), updated_at INTEGER NOT NULL,
+    PRIMARY KEY(matchday_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS match_checkins (
+    matchday_id INTEGER NOT NULL, user_id INTEGER NOT NULL, checked_in INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL, PRIMARY KEY(matchday_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS player_availability (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('ready','resting','away')),
+    note TEXT, set_at INTEGER NOT NULL, active_from INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    PRIMARY KEY(guild_id,user_id,active_from)
+);
+CREATE TABLE IF NOT EXISTS player_week_polls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
+    title TEXT NOT NULL, end_ts INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER NOT NULL, created_at INTEGER NOT NULL, lang TEXT NOT NULL DEFAULT 'th'
+);
+CREATE TABLE IF NOT EXISTS player_week_candidates (
+    poll_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(poll_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS player_week_votes (
+    poll_id INTEGER NOT NULL, voter_id INTEGER NOT NULL, candidate_id INTEGER NOT NULL, PRIMARY KEY(poll_id,voter_id)
+);
+CREATE TABLE IF NOT EXISTS player_week_results (
+    poll_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, channel_id INTEGER,
+    winners TEXT NOT NULL, top_votes INTEGER NOT NULL, announced INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(poll_id)
+);
+CREATE TABLE IF NOT EXISTS match_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, match_ref TEXT,
+    author_id INTEGER NOT NULL, visibility TEXT NOT NULL DEFAULT 'staff' CHECK(visibility IN ('public','staff')),
+    body TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_matchday_guild_status ON matchday_hubs(guild_id,status);
+CREATE INDEX IF NOT EXISTS idx_player_availability_expiry ON player_availability(guild_id,expires_at);
+CREATE INDEX IF NOT EXISTS idx_player_week_end ON player_week_polls(closed,end_ts);
+CREATE INDEX IF NOT EXISTS idx_match_notes_guild_ref ON match_notes(guild_id,match_ref);
 CREATE INDEX IF NOT EXISTS idx_events_match ON match_events(match_id);
 CREATE INDEX IF NOT EXISTS idx_matches_guild ON matches(guild_id);
 """
@@ -147,6 +192,7 @@ class Database:
     def _migrate(self) -> None:
         """club.db เก่าที่ยังไม่มีคอลัมน์ lang → เพิ่มให้เอง (ข้อมูลเดิมเป็นภาษาไทย)"""
         wanted = [(t, "lang", "TEXT DEFAULT 'th'") for t in ("lineups", "applications", "scrims", "trainings")]
+        wanted += [("match_notes", "updated_by", "INTEGER")]
         wanted += [("matches", "gk_id", "INTEGER"), ("matches", "fixture_id", "INTEGER"),
                    ("applications", "trial_ts", "INTEGER"), ("applications", "trial_reminded", "INTEGER DEFAULT 0")]
         for table, col, ddl in wanted:
@@ -221,6 +267,96 @@ class Database:
             return "", ()
         marks = ",".join("?" * len(types))
         return f" AND {alias}.match_type IN ({marks})", tuple(types)
+
+    # ═════════════════════ NEW FEATURES (isolated from existing command data) ═════════════════════
+    def create_matchday(self, guild_id, channel_id, opponent, match_type, start_ts, mode, formation, note, created_by, lang="th") -> int:
+        if not opponent.strip() or not match_type.strip(): raise ValueError("opponent and match type are required")
+        return self._exec("INSERT INTO matchday_hubs (guild_id,channel_id,opponent,match_type,start_ts,mode,formation,note,created_by,created_at,lang) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (guild_id,channel_id,opponent,match_type,start_ts,mode,formation,note,created_by,_now(),lang)).lastrowid
+
+    def get_matchday(self, mid): return self._one("SELECT * FROM matchday_hubs WHERE id=?", (mid,))
+    def update_matchday(self, mid, *, opponent=None, match_type=None, start_ts=None, mode=None, formation=None, note=None):
+        fields = {"opponent": opponent, "match_type": match_type, "start_ts": start_ts, "mode": mode, "formation": formation, "note": note}
+        updates = {key: value for key, value in fields.items() if value is not None}
+        if not updates:
+            raise ValueError("at least one field must be provided")
+        if "opponent" in updates and not updates["opponent"].strip():
+            raise ValueError("opponent is required")
+        if "match_type" in updates and not updates["match_type"].strip():
+            raise ValueError("match type is required")
+        sql = ",".join(f"{key}=?" for key in updates)
+        self._exec(f"UPDATE matchday_hubs SET {sql} WHERE id=?", (*updates.values(), mid))
+    def list_matchdays(self, guild_id, status=None):
+        if status is None: return self._all("SELECT * FROM matchday_hubs WHERE guild_id=? ORDER BY start_ts", (guild_id,))
+        return self._all("SELECT * FROM matchday_hubs WHERE guild_id=? AND status=? ORDER BY start_ts", (guild_id,status))
+    def set_matchday_rsvp(self, mid, uid, name, status):
+        if status not in ("ready","no"): raise ValueError("invalid status")
+        self._exec("INSERT INTO matchday_rsvps VALUES (?,?,?,?,?) ON CONFLICT(matchday_id,user_id) DO UPDATE SET display_name=excluded.display_name,status=excluded.status,updated_at=excluded.updated_at", (mid,uid,name,status,_now()))
+    def get_matchday_rsvps(self, mid): return self._all("SELECT * FROM matchday_rsvps WHERE matchday_id=? ORDER BY updated_at", (mid,))
+    def set_matchday_message(self, mid, channel_id, message_id): self._exec("UPDATE matchday_hubs SET channel_id=?,message_id=? WHERE id=?", (channel_id,message_id,mid))
+    def set_matchday_status(self, mid, status):
+        if status not in ("scheduled","done","cancelled"): raise ValueError("invalid status")
+        self._exec("UPDATE matchday_hubs SET status=? WHERE id=?", (status,mid))
+    def set_match_checkin_open(self, mid, is_open): self._exec("UPDATE matchday_hubs SET checkin_open=? WHERE id=?", (int(is_open),mid))
+    def match_checkin_is_open(self, mid):
+        row=self._one("SELECT checkin_open FROM matchday_hubs WHERE id=?", (mid,)); return bool(row[0]) if row else False
+    def set_match_checkin(self, mid, uid, checked): self._exec("INSERT INTO match_checkins VALUES (?,?,?,?) ON CONFLICT(matchday_id,user_id) DO UPDATE SET checked_in=excluded.checked_in,updated_at=excluded.updated_at", (mid,uid,int(checked),_now()))
+    def list_matchday_checkins(self, mid): return self._all("SELECT * FROM match_checkins WHERE matchday_id=? ORDER BY updated_at", (mid,))
+
+    def training_insight_rows(self, guild_id, start_ts, end_ts):
+        return self._all("SELECT t.id AS training_id,t.start_ts,r.user_id,r.status FROM trainings t LEFT JOIN training_rsvp r ON r.training_id=t.id WHERE t.guild_id=? AND t.start_ts>=? AND t.start_ts<? ORDER BY t.start_ts", (guild_id,start_ts,end_ts))
+    def set_availability(self, guild_id,user_id,status,note,set_at,active_from,expires_at):
+        if status not in ("ready","resting","away"): raise ValueError("invalid status")
+        self._exec("INSERT INTO player_availability VALUES (?,?,?,?,?,?,?) ON CONFLICT(guild_id,user_id,active_from) DO UPDATE SET status=excluded.status,note=excluded.note,set_at=excluded.set_at,expires_at=excluded.expires_at", (guild_id,user_id,status,note,set_at,active_from,expires_at))
+    def get_availability(self,guild_id,user_id,now): return self._one("SELECT * FROM player_availability WHERE guild_id=? AND user_id=? AND active_from<=? AND expires_at>? ORDER BY active_from DESC LIMIT 1", (guild_id,user_id,now,now))
+    def list_availability(self,guild_id,now,status=None):
+        clause=" AND status=?" if status else ""; params=(guild_id,now,now)+((status,) if status else ())
+        return self._all("SELECT * FROM player_availability WHERE guild_id=? AND active_from<=? AND expires_at>?"+clause+" ORDER BY status,user_id", params)
+
+    def create_player_week_poll(self,guild_id,channel_id,title,end_ts,created_by,candidates,lang="th"):
+        unique=list(dict.fromkeys(int(u) for u in candidates))
+        if not 2<=len(unique)<=4: raise ValueError("2-4 distinct candidates required")
+        pid=self._exec("INSERT INTO player_week_polls (guild_id,channel_id,title,end_ts,created_by,created_at,lang) VALUES (?,?,?,?,?,?,?)", (guild_id,channel_id,title,end_ts,created_by,_now(),lang)).lastrowid
+        self.conn.executemany("INSERT INTO player_week_candidates VALUES (?,?)", [(pid,u) for u in unique]); self.conn.commit(); return pid
+    def get_player_week_poll(self,pid): return self._one("SELECT * FROM player_week_polls WHERE id=?", (pid,))
+    def set_player_week_message(self,pid,cid,mid): self._exec("UPDATE player_week_polls SET channel_id=?,message_id=? WHERE id=?", (cid,mid,pid))
+    def player_week_candidates(self,pid): return [r[0] for r in self._all("SELECT user_id FROM player_week_candidates WHERE poll_id=? ORDER BY user_id", (pid,))]
+    def cast_player_week_vote(self,pid,voter,candidate):
+        poll=self.get_player_week_poll(pid)
+        if not poll or poll["closed"] or poll["end_ts"]<=_now(): raise ValueError("poll closed")
+        if voter==candidate: raise ValueError("self vote")
+        if candidate not in self.player_week_candidates(pid): raise ValueError("not a candidate")
+        self._exec("INSERT INTO player_week_votes VALUES (?,?,?) ON CONFLICT(poll_id,voter_id) DO UPDATE SET candidate_id=excluded.candidate_id", (pid,voter,candidate))
+    def validate_player_week_vote(self,pid,voter,candidate,guild_id,now):
+        poll=self._one("SELECT * FROM player_week_polls WHERE id=? AND guild_id=?", (pid,guild_id))
+        if not poll or poll["closed"] or poll["end_ts"]<=now: return "closed"
+        if voter==candidate: return "self_vote"
+        if candidate not in self.player_week_candidates(pid): return "invalid_candidate"
+        return None
+    def player_week_counts(self,pid): return {r["candidate_id"]:r["n"] for r in self._all("SELECT candidate_id,COUNT(*) n FROM player_week_votes WHERE poll_id=? GROUP BY candidate_id", (pid,))}
+    def player_week_polls_to_close(self,now): return self._all("SELECT * FROM player_week_polls WHERE closed=0 AND end_ts<=?", (now,))
+    def close_player_week_poll(self,pid): self._exec("UPDATE player_week_polls SET closed=1 WHERE id=?", (pid,))
+    def finalize_player_week_poll(self, pid, guild_id, channel_id, winners, top_votes):
+        serialized=",".join(str(int(uid)) for uid in winners)
+        self._exec("INSERT OR IGNORE INTO player_week_results (poll_id,guild_id,channel_id,winners,top_votes) VALUES (?,?,?,?,?)",(pid,guild_id,channel_id,serialized,top_votes))
+        self.close_player_week_poll(pid)
+        return self._one("SELECT * FROM player_week_results WHERE poll_id=?",(pid,))
+    def claim_player_week_result(self,pid):
+        cur=self.conn.execute("UPDATE player_week_results SET announced=1 WHERE poll_id=? AND announced=0",(pid,))
+        self.conn.commit()
+        return cur.rowcount == 1
+    def mark_player_week_announced(self,pid): self._exec("UPDATE player_week_results SET announced=1 WHERE poll_id=?",(pid,))
+    def unannounced_player_week_results(self): return self._all("SELECT * FROM player_week_results WHERE announced=0")
+    def create_match_note(self,guild_id,match_ref,author_id,visibility,body,created_at):
+        if visibility not in ("public", "staff"):
+            raise ValueError("visibility must be public or staff")
+        return self._exec("INSERT INTO match_notes (guild_id,match_ref,author_id,visibility,body,created_at,updated_at) VALUES (?,?,?,?,?,?,?)", (guild_id,match_ref,author_id,visibility,body,created_at,created_at)).lastrowid
+    def get_match_note(self,nid): return self._one("SELECT * FROM match_notes WHERE id=?", (nid,))
+    def list_match_notes(self,guild_id,match_ref=None,include_staff_only=False):
+        vis="" if include_staff_only else " AND visibility='public'"
+        if match_ref is None: return self._all(f"SELECT * FROM match_notes WHERE guild_id=?{vis} ORDER BY created_at DESC", (guild_id,))
+        return self._all(f"SELECT * FROM match_notes WHERE guild_id=? AND match_ref=?{vis} ORDER BY created_at DESC", (guild_id,match_ref))
+    def update_match_note(self,nid,body,updated_at,editor_id=None): self._exec("UPDATE match_notes SET body=?,updated_at=?,updated_by=? WHERE id=?", (body,updated_at,editor_id,nid))
+    def delete_match_note(self,nid): self._exec("DELETE FROM match_notes WHERE id=?", (nid,))
 
     # ═════════════════════ LINEUP ═════════════════════
     def create_lineup(self, guild_id, channel_id, formation, title, creator_id, start_ts, slots, lang="th") -> int:
