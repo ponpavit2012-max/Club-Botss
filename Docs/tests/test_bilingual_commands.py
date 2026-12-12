@@ -6,6 +6,10 @@ from main import EXTENSIONS
 from utils.guild import LANG_CHOICES
 
 class BilingualTests(unittest.TestCase):
+ def test_all_registered_extensions_have_setup(self):
+  import importlib
+  for extension in EXTENSIONS:
+   self.assertTrue(callable(getattr(importlib.import_module(extension), "setup", None)), extension)
  def test_all_new_cogs_are_registered(self):
   self.assertTrue({"cogs.matchday","cogs.match_checkin","cogs.training_insights","cogs.availability","cogs.player_week","cogs.match_notes","cogs.backup"} <= set(EXTENSIONS))
  def test_language_choice_offers_thai_and_english(self):

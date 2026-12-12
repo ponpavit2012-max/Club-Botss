@@ -55,3 +55,7 @@ class Availability(commands.Cog):
         embeds=self.build_availability_embeds(interaction.guild,lang,rows)
         await send(interaction,embed=embeds[0])
         for embed in embeds[1:]: await interaction.followup.send(embed=embed,ephemeral=True)
+
+
+async def setup(bot):
+    await bot.add_cog(Availability(bot))
