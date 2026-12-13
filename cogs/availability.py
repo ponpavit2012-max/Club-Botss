@@ -12,17 +12,27 @@ from utils.guild import is_staff, lang_option, send, staff_only
 from utils.i18n import bi, resolve, tx
 from utils.theme import Color, err, make_embed, ok
 
+AVAILABILITY_ROLE_IDS = {1578819049171984394, 1578819047330545715}
+
 
 class AvailabilityBoardButton(discord.ui.DynamicItem[discord.ui.Button], template=r"avail:(?P<action>ready|resting|away|list|refresh)"):
     def __init__(self, action: str, lang: str = "th"):
         labels = {
-            "ready": ("✅ พร้อม", "✅ Ready"),
-            "resting": ("🛌 พัก", "🛌 Resting"),
-            "away": ("🚫 ไม่อยู่", "🚫 Away"),
-            "list": ("👥 ดูรายชื่อ", "👥 View list"),
-            "refresh": ("🔄 รีเฟรช", "🔄 Refresh"),
+            "ready": ("พร้อม", "Ready"),
+            "resting": ("พัก", "Resting"),
+            "away": ("ไม่อยู่", "Away"),
+            "list": ("ดูรายชื่อ", "View list"),
+            "refresh": ("รีเฟรช", "Refresh"),
         }
-        super().__init__(discord.ui.Button(label=tx(lang, *labels[action]), style=discord.ButtonStyle.primary, custom_id=f"avail:{action}"))
+        emojis = {"ready": "✅", "resting": "🛌", "away": "🚫", "list": "👥", "refresh": "🔄"}
+        styles = {
+            "ready": discord.ButtonStyle.success,
+            "resting": discord.ButtonStyle.secondary,
+            "away": discord.ButtonStyle.danger,
+            "list": discord.ButtonStyle.primary,
+            "refresh": discord.ButtonStyle.secondary,
+        }
+        super().__init__(discord.ui.Button(label=tx(lang, *labels[action]), emoji=emojis[action], style=styles[action], custom_id=f"avail:{action}"))
         self.action = action
 
     @classmethod
@@ -48,6 +58,14 @@ class Availability(commands.Cog):
         self.bot, self.db = bot, bot.db
 
     @staticmethod
+    def availability_member_count(members) -> int:
+        return len({
+            member.id
+            for member in members
+            if any(role.id in AVAILABILITY_ROLE_IDS for role in getattr(member, "roles", []))
+        })
+
+    @staticmethod
     def local_date(now: datetime, tz) -> str:
         return now.astimezone(tz).date().isoformat()
 
@@ -60,20 +78,33 @@ class Availability(commands.Cog):
         return int(start.timestamp()), int(end.timestamp())
 
     @staticmethod
-    def build_daily_board_embed(guild, lang, local_date, rows, roster_count):
+    def build_daily_board_embed(guild, lang, local_date, rows, roster_count, members=None):
         counts = {status: sum(1 for row in rows if row["status"] == status) for status in ("ready", "resting", "away")}
-        description = "\n".join((
-            f"{tx(lang, '✅ พร้อม', '✅ Ready')}: {counts['ready']}",
-            f"{tx(lang, '🛌 พัก', '🛌 Resting')}: {counts['resting']}",
-            f"{tx(lang, '🚫 ไม่อยู่', '🚫 Away')}: {counts['away']}",
-            f"{tx(lang, '⏳ ยังไม่ตอบ', '⏳ No response')}: {max(0, roster_count - len(rows))}",
-        ))
-        if not rows:
-            description += f"\n\n{tx(lang, 'ยังไม่มีใครตั้งสถานะวันนี้', 'No availability has been set today.')}"
-        embed = make_embed(guild, "ROSTER AVAILABILITY", color=Color.BRAND, title=f"📅 {tx(lang, 'สถานะนักเตะ', 'Roster Availability')} — {local_date}", description=description)
-        embed.set_footer(text=tx(lang, "กดปุ่มด้านล่างเพื่ออัปเดตสถานะ", "Use the buttons below to update your status"))
+        status_members = {
+            status: [f"<@{row['user_id']}>" for row in rows if row["status"] == status]
+            for status in counts
+        }
+        embed = make_embed(
+            guild,
+            "ROSTER AVAILABILITY",
+            color=Color.BRAND,
+            title=f"📅  {tx(lang, 'สถานะนักเตะ', 'Roster Availability')} · {local_date}",
+            description=tx(lang, "อัปเดตสถานะของคุณสำหรับวันนี้ได้จากปุ่มด้านล่าง", "Set your availability for today using the buttons below."),
+        )
+        embed.add_field(name=f"✅  {tx(lang, 'พร้อม', 'Ready')} ({counts['ready']})", value="\n".join(status_members["ready"]) or "—", inline=True)
+        embed.add_field(name=f"🛌  {tx(lang, 'พัก', 'Resting')} ({counts['resting']})", value="\n".join(status_members["resting"]) or "—", inline=True)
+        embed.add_field(name=f"🚫  {tx(lang, 'ไม่อยู่', 'Away')} ({counts['away']})", value="\n".join(status_members["away"]) or "—", inline=True)
+        member_count = Availability.availability_member_count(members) if members is not None else roster_count
+        no_response = max(0, member_count - len(rows))
+        embed.add_field(
+            name=f"⏳  {tx(lang, 'ยังไม่ตอบ', 'No response')} ({no_response})",
+            value=tx(lang, "กดปุ่มเพื่อแจ้งสถานะของคุณ", "Use a button to set your status."),
+            inline=False,
+        )
+        if guild and getattr(guild, "icon", None):
+            embed.set_thumbnail(url=guild.icon.url)
+        embed.set_footer(text=tx(lang, "Availability · อัปเดตด้วยปุ่มด้านล่าง", "Availability · Update with the buttons below"))
         return embed
-
 
     @staticmethod
     def build_daily_board_view(guild_id: int, local_date: str, lang: str):
@@ -114,7 +145,14 @@ class Availability(commands.Cog):
         now = datetime.now(timezone.utc)
         current_lang = lang or row["lang"]
         local_date = self.local_date(now, config.TZ)
-        embed = self.build_daily_board_embed(guild, current_lang, local_date, self.db.list_availability(guild.id, int(now.timestamp())), len(self.db.get_roster(guild.id)))
+        embed = self.build_daily_board_embed(
+            guild,
+            current_lang,
+            local_date,
+            self.db.list_availability(guild.id, int(now.timestamp())),
+            len(self.db.get_roster(guild.id)),
+            members=getattr(guild, "members", []),
+        )
         channel = guild.get_channel(row["channel_id"])
         if not channel:
             return None
@@ -136,7 +174,17 @@ class Availability(commands.Cog):
         current_lang = lang or (row["lang"] if row else "th")
         now = datetime.now(timezone.utc)
         local_date = self.local_date(now, config.TZ)
-        message = await channel.send(embed=self.build_daily_board_embed(guild, current_lang, local_date, self.db.list_availability(guild.id, int(now.timestamp())), len(self.db.get_roster(guild.id))), view=self.build_daily_board_view(guild.id, local_date, current_lang))
+        message = await channel.send(
+            embed=self.build_daily_board_embed(
+                guild,
+                current_lang,
+                local_date,
+                self.db.list_availability(guild.id, int(now.timestamp())),
+                len(self.db.get_roster(guild.id)),
+                members=getattr(guild, "members", []),
+            ),
+            view=self.build_daily_board_view(guild.id, local_date, current_lang),
+        )
         self.db.set_feature_board(guild.id, "availability_daily", message.channel.id, message.id, local_date, current_lang)
         return message
 
@@ -154,7 +202,14 @@ class Availability(commands.Cog):
     async def board(self, interaction: discord.Interaction, language: Optional[app_commands.Choice[str]] = None):
         lang = resolve(self.db, interaction, language)
         local_date = self.local_date(datetime.now(timezone.utc), config.TZ)
-        embed = self.build_daily_board_embed(interaction.guild, lang, local_date, self.db.list_availability(interaction.guild_id, int(datetime.now(timezone.utc).timestamp())), len(self.db.get_roster(interaction.guild_id)))
+        embed = self.build_daily_board_embed(
+            interaction.guild,
+            lang,
+            local_date,
+            self.db.list_availability(interaction.guild_id, int(datetime.now(timezone.utc).timestamp())),
+            len(self.db.get_roster(interaction.guild_id)),
+            members=getattr(interaction.guild, "members", []),
+        )
         message = await interaction.channel.send(embed=embed, view=self.build_daily_board_view(interaction.guild_id, local_date, lang))
         self.db.set_feature_board(interaction.guild_id, "availability_daily", message.channel.id, message.id, local_date, lang)
         await send(interaction, content=tx(lang, "สร้างบอร์ดสถานะแล้ว", "Availability board created."))

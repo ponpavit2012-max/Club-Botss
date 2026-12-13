@@ -51,6 +51,9 @@ HELP_SECTIONS = [
     ("🎮  หาทีมอุ่นเครื่อง & ซ้อม", "🎮  Scrims & training",
      "`/scrim` ประกาศหาคู่ซ้อม + แท็ก @Scrim Ping 🔒  ·  `/training` นัดซ้อม มา/ไม่แน่ใจ/ไม่ว่าง 🔒",
      "`/scrim` posts a scrim request + pings @Scrim Ping 🔒  ·  `/training` schedules training (going / maybe / can't) 🔒"),
+    ("📅  สถานะความพร้อม", "📅  Availability",
+     "`/availability` ตั้งสถานะ พร้อม/พัก/ไม่อยู่ สำหรับวันนี้\n`/availability-board` สร้างบอร์ดสถานะประจำวัน 🔒 · `/availability-refresh` รีเฟรชบอร์ด 🔒",
+     "`/availability` set Ready/Resting/Away for today\n`/availability-board` create the daily board 🔒 · `/availability-refresh` refresh the board 🔒"),
     ("📜  นักเตะ", "📜  Players",
      "`/roster` ทำเนียบ  ·  `/profile` โปรไฟล์\n"
      "`/roster-set` `/roster-remove` แก้ทำเนียบ 🔒  ·  `/motm-vote` โหวตนักเตะยอดเยี่ยมประจำเดือน 🔒\n"
