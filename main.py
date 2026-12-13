@@ -34,14 +34,7 @@ EXTENSIONS = [
     "cogs.stats",
     "cogs.admin",
     "cogs.general",
-    "cogs.matchday",
-    "cogs.match_checkin",
-    "cogs.training_insights",
     "cogs.availability",
-    "cogs.club_insights",
-    "cogs.player_week",
-    "cogs.match_notes",
-    "cogs.backup",
 ]
 
 

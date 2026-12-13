@@ -8,7 +8,6 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
-from utils.feature_ui import build_feature_embed
 from utils.guild import is_staff, lang_option, send, staff_only
 from utils.i18n import bi, resolve, tx
 from utils.theme import Color, err, make_embed, ok
@@ -71,15 +70,10 @@ class Availability(commands.Cog):
         ))
         if not rows:
             description += f"\n\n{tx(lang, 'ยังไม่มีใครตั้งสถานะวันนี้', 'No availability has been set today.')}"
-        return build_feature_embed(
-            guild,
-            "ROSTER AVAILABILITY",
-            lang,
-            f"📅 {tx(lang, 'สถานะนักเตะ', 'Roster Availability')} — {local_date}",
-            description,
-            color=Color.BRAND,
-            footer=tx(lang, "กดปุ่มด้านล่างเพื่ออัปเดตสถานะ", "Use the buttons below to update your status"),
-        )
+        embed = make_embed(guild, "ROSTER AVAILABILITY", color=Color.BRAND, title=f"📅 {tx(lang, 'สถานะนักเตะ', 'Roster Availability')} — {local_date}", description=description)
+        embed.set_footer(text=tx(lang, "กดปุ่มด้านล่างเพื่ออัปเดตสถานะ", "Use the buttons below to update your status"))
+        return embed
+
 
     @staticmethod
     def build_daily_board_view(guild_id: int, local_date: str, lang: str):
@@ -93,12 +87,12 @@ class Availability(commands.Cog):
         for row in rows:
             entry = f"{labels[row['status']]} <@{row['user_id']}>" + (f" — {row['note']}" if row['note'] else "")
             if description and len(description) + 1 + len(entry) > 3900:
-                embed = build_feature_embed(guild, "ROSTER AVAILABILITY", lang, tx(lang, "สถานะนักเตะวันนี้", "Today's player availability"), description, color=Color.BRAND)
+                embed = make_embed(guild, "ROSTER AVAILABILITY", color=Color.BRAND, title=tx(lang, "สถานะนักเตะวันนี้", "Today's player availability"), description=description)
                 embeds.append(embed)
                 description = ""
             description = (description + "\n" if description else "") + entry
         if description or not embeds:
-            embed = build_feature_embed(guild, "ROSTER AVAILABILITY", lang, tx(lang, "สถานะนักเตะวันนี้", "Today's player availability"), description or tx(lang, "ยังไม่มีสถานะ", "No availability set."), color=Color.BRAND)
+            embed = make_embed(guild, "ROSTER AVAILABILITY", color=Color.BRAND, title=tx(lang, "สถานะนักเตะวันนี้", "Today's player availability"), description=description or tx(lang, "ยังไม่มีสถานะ", "No availability set."))
             embeds.append(embed)
         return embeds
 
