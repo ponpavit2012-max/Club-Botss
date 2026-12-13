@@ -45,6 +45,20 @@ class MatchNotes(commands.Cog):
   embeds=self.build_note_embeds(interaction.guild,lang,match_ref,rows)
   await send(interaction,embed=embeds[0])
   for embed in embeds[1:]: await interaction.followup.send(embed=embed,ephemeral=True)
+ @app_commands.command(name="match-note-select",description=bi("Choose a note to view","เลือกโน้ตเพื่อดู"))
+ @lang_option
+ async def select_note(self,interaction:discord.Interaction,language:Optional[app_commands.Choice[str]]=None):
+  lang=resolve(self.db,interaction,language); rows=self.db.list_match_notes(interaction.guild_id,include_staff_only=is_staff(interaction.user))
+  options=[discord.SelectOption(label=f"Note #{r['id']}",value=str(r['id'])) for r in rows[:25]]
+  if not options: return await send(interaction,content=tx(lang,"ยังไม่มีโน้ต","No notes found."))
+  view=discord.ui.View(timeout=120); select=discord.ui.Select(placeholder=tx(lang,"เลือกโน้ต","Choose a note"),options=options)
+  async def choose(select_interaction):
+   note=self.db.get_match_note(int(select.values[0]))
+   if not note or note["guild_id"]!=select_interaction.guild_id or (note["visibility"]=="staff" and not is_staff(select_interaction.user)):
+    return await send(select_interaction,embed=err(tx(lang,"โน้ตนี้ดูไม่ได้แล้ว","This note is no longer available.")))
+   await send(select_interaction,content=note["body"])
+  select.callback=choose; view.add_item(select)
+  await send(interaction,content=tx(lang,"เลือกโน้ตจากรายการ","Choose a note from the list."),view=view)
  @app_commands.command(name="match-note-edit",description=bi("Edit your note or a staff note","แก้ไขโน้ตของคุณหรือโน้ตสตาฟฟ์"))
  @app_commands.describe(note_id=bi("Note ID","หมายเลขโน้ต"),body=bi("New note text","ข้อความใหม่"))
  @lang_option

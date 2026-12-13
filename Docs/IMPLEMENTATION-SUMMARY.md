@@ -70,15 +70,47 @@
 - `python -m compileall -q .` — ผ่าน
 - `git diff --check` — ผ่าน
 - `python -m unittest discover -s tests -q` — ผ่าน 3 tests
-- `python -m unittest discover -s Docs/tests -q` — ผ่าน 56 tests
+- `python -m unittest discover -s Docs/tests -q` — ผ่าน 89 tests
 - Regression tests for code review findings — ผ่าน 5/5
 - Interaction deferral, staff-only cancellation, Discord message limits, atomic result claiming, and backup column validation — ผ่าน
 - import cog modules ทั้งหมด 23 modules — ผ่าน
 - scan hidden formatting corruption ใน source ใหม่ — ไม่พบ
 
-รวมทั้งหมด: **59 tests ผ่าน**
+รวมทั้งหมด: **92 tests ผ่าน**
+
+หมายเหตุ: จำนวนนี้รวม tests เดิม 3 tests และ tests ฟีเจอร์/UX/analytics 89 tests
+
+## งาน UX/analytics รอบล่าสุด
+
+- เพิ่ม helper embed/pagination ใน `utils/feature_ui.py`
+- เพิ่ม daily availability board state/control และ `availability-board`
+- เพิ่ม mention parser และ UserSelect flow สำหรับ Player of the Week
+- เพิ่ม read-only `/club-insights` สำหรับข้อมูล legacy
+- เพิ่ม dropdown option builders ใน `utils/selects.py`
+- เพิ่ม tests สำหรับ board, legacy analytics, mention parsing และ dropdowns
+
+ผลตรวจรอบล่าสุด: **87 tests ผ่าน** ใน `Docs/tests` และ **3 tests ผ่าน** ใน `tests` (รวม 90 tests)
+
+หมายเหตุ: งาน UX/analytics รอบนี้ยังอยู่ใน working tree และยังไม่ได้ commit/push จนกว่าจะได้รับอนุมัติแยกต่างหาก
+
+ไฟล์หลักที่เพิ่มในรอบนี้:
+
+- `utils/feature_ui.py` — unified embeds/pagination
+- `utils/mentions.py` — Player Week mention parsing
+- `utils/selects.py` — UserSelect/dropdown helpers
+- `cogs/club_insights.py` — read-only legacy analytics
+- `Docs/tests/test_availability_board.py`
+- `Docs/tests/test_club_insights.py`
+- `Docs/tests/test_feature_ui.py`
+- `Docs/tests/test_player_week_ui.py`
+- `Docs/tests/test_select_assistance.py`
+- `Docs/NEXT-UX-DESIGN.md`
+- `Docs/superpowers/plans/2026-12-12-next-ux-analytics.md`
+
+สถานะ: **ยังไม่ commit/push**
 
 ## จุดที่แก้จาก code review ล่าสุด
+
 
 - defer interaction ก่อนทำ network send ใน Matchday และ Player of the Week
 - จำกัดการยกเลิก Matchday ให้สตาฟฟ์เท่านั้น

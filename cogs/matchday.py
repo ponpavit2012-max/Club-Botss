@@ -8,16 +8,46 @@ import config
 from utils.guild import is_staff, lang_option, send, staff_only
 from utils.i18n import bi, resolve, tx
 from utils.parsing import TimeParseError, parse_time
-from utils.theme import Color, err, make_embed, ok, trunc, ts
+from utils.theme import Color, err, ok, trunc, ts
+from utils.feature_ui import build_feature_embed, localized_count
+from utils.selects import build_matchday_options
+
+
+class MatchdayPickerView(discord.ui.View):
+    def __init__(self, cog, interaction, lang="th"):
+        super().__init__(timeout=120)
+        self.cog, self.owner_id, self.lang = cog, interaction.user.id, lang
+        rows = cog.db.list_matchdays(interaction.guild_id, "scheduled")
+        options = build_matchday_options(rows, interaction.guild_id, lang)
+        select = discord.ui.Select(placeholder=tx(lang, "เลือก Matchday", "Choose a Matchday"), options=options)
+        select.callback = self.select_matchday
+        self.add_item(select)
+        self.select = select
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.owner_id:
+            await send(interaction, content=tx(self.lang, "เฉพาะผู้สั่งคำสั่งเท่านั้น", "Only the command author can use this."))
+            return False
+        return True
+
+    async def select_matchday(self, interaction):
+        mid = int(self.select.values[0])
+        row = self.cog.db.get_matchday(mid)
+        if not row or row["guild_id"] != interaction.guild_id or row["status"] != "scheduled":
+            return await send(interaction, embed=err(tx(self.lang, "Matchday นี้ใช้ไม่ได้แล้ว", "This Matchday is no longer available.")))
+        await send(interaction, content=tx(self.lang, f"เลือก Matchday #{mid} แล้ว", f"Selected Matchday #{mid}."))
+        self.stop()
 
 
 def _embed(guild, row, rsvps):
     lang = row["lang"]
     ready = [r for r in rsvps if r["status"] == "ready"]
     no = [r for r in rsvps if r["status"] == "no"]
-    e = make_embed(guild, "MATCHDAY HUB", color=Color.MUTED if row["status"] != "scheduled" else Color.GOLD,
-                   title=f"⚽ {row['opponent']}",
-                   description=tx(lang, "สรุปข้อมูลการแข่งขัน", "Match details and attendance"))
+    e = build_feature_embed(guild, "MATCHDAY HUB", lang, f"⚽ {row['opponent']}",
+                            tx(lang, "สรุปข้อมูลการแข่งขัน", "Match details and attendance"),
+                            color=Color.MUTED if row["status"] != "scheduled" else Color.GOLD,
+                            footer=f"Matchday #{row['id']}")
+    e.description = f"{e.description}\n\n{localized_count(lang, len(ready), 'คนพร้อม', 'ready players')} · {localized_count(lang, len(no), 'คนไม่ว่าง', 'unavailable players')}"
     e.add_field(name=tx(lang, "ประเภท", "Type"), value=row["match_type"], inline=True)
     e.add_field(name=tx(lang, "เวลาแข่ง", "Kickoff"), value=ts(row["start_ts"], "F"), inline=True)
     e.add_field(name=tx(lang, "สถานะ", "Status"), value=row["status"], inline=True)
@@ -68,7 +98,27 @@ class Matchday(commands.Cog):
     async def cog_load(self): self.bot.add_dynamic_items(MatchdayButton)
     async def cog_unload(self): self.bot.remove_dynamic_items(MatchdayButton)
 
+    @app_commands.command(name="matchday-select", description=bi("Choose a scheduled Matchday", "เลือก Matchday ที่ยังเปิดอยู่"))
+    @lang_option
+    async def select_command(self, interaction: discord.Interaction, language: Optional[app_commands.Choice[str]] = None):
+        lang = resolve(self.db, interaction, language)
+        rows = self.db.list_matchdays(interaction.guild_id, "scheduled")
+        options = build_matchday_options(rows, interaction.guild_id, lang)
+        if not options:
+            return await send(interaction, content=tx(lang, "ยังไม่มี Matchday ที่เปิดอยู่", "No scheduled Matchday is available."))
+        view = discord.ui.View(timeout=120)
+        select = discord.ui.Select(placeholder=tx(lang, "เลือก Matchday", "Choose a Matchday"), options=options)
+        async def choose(select_interaction):
+            row = self.db.get_matchday(int(select.values[0]))
+            if not row or row["guild_id"] != select_interaction.guild_id or row["status"] != "scheduled":
+                return await send(select_interaction, embed=err(tx(lang, "Matchday นี้ใช้ไม่ได้แล้ว", "This Matchday is no longer available.")))
+            await send(select_interaction, content=tx(lang, f"เลือก Matchday #{row['id']} แล้ว", f"Selected Matchday #{row['id']}."))
+        select.callback = choose
+        view.add_item(select)
+        await send(interaction, content=tx(lang, "เลือก Matchday จากรายการ", "Choose a Matchday from the list."), view=view)
+
     @app_commands.command(name="matchday", description=bi("Create a matchday hub", "สร้างโพสต์รวมข้อมูลวันแข่ง"))
+
     @app_commands.describe(opponent=bi("Opponent team", "ชื่อทีมคู่แข่ง"), match_type=bi("Match type", "ประเภทแมตช์"), time=bi("Date and time", "วันและเวลาแข่ง"), mode=bi("Game mode", "โหมดการแข่งขัน"), formation=bi("Formation (optional)", "แผนการเล่น (ไม่บังคับ)"), note=bi("Details (optional)", "รายละเอียด (ไม่บังคับ)"))
     @lang_option
     @staff_only()

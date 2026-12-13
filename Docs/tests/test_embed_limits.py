@@ -18,6 +18,7 @@ class EmbedLimitTests(unittest.TestCase):
   for uid in range(1,180): self.db.set_matchday_rsvp(mid,uid,"player","ready")
   embed=_embed(None,self.db.get_matchday(mid),self.db.get_matchday_rsvps(mid))
   self.assertTrue(all(len(f.value)<=1024 for f in embed.fields))
+  self.assertIn("ready players", embed.description)
  def test_training_insights_paginates_at_embed_field_limit(self):
   roster=[]
   for i in range(30):

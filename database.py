@@ -165,6 +165,11 @@ CREATE INDEX IF NOT EXISTS idx_matchday_guild_status ON matchday_hubs(guild_id,s
 CREATE INDEX IF NOT EXISTS idx_player_availability_expiry ON player_availability(guild_id,expires_at);
 CREATE INDEX IF NOT EXISTS idx_player_week_end ON player_week_polls(closed,end_ts);
 CREATE INDEX IF NOT EXISTS idx_match_notes_guild_ref ON match_notes(guild_id,match_ref);
+CREATE TABLE IF NOT EXISTS feature_boards (
+    guild_id INTEGER NOT NULL, kind TEXT NOT NULL, channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL, local_date TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'th',
+    updated_at INTEGER NOT NULL, PRIMARY KEY (guild_id, kind)
+);
 CREATE INDEX IF NOT EXISTS idx_events_match ON match_events(match_id);
 CREATE INDEX IF NOT EXISTS idx_matches_guild ON matches(guild_id);
 """
@@ -302,8 +307,37 @@ class Database:
     def set_match_checkin(self, mid, uid, checked): self._exec("INSERT INTO match_checkins VALUES (?,?,?,?) ON CONFLICT(matchday_id,user_id) DO UPDATE SET checked_in=excluded.checked_in,updated_at=excluded.updated_at", (mid,uid,int(checked),_now()))
     def list_matchday_checkins(self, mid): return self._all("SELECT * FROM match_checkins WHERE matchday_id=? ORDER BY updated_at", (mid,))
 
+    def get_feature_board(self, guild_id, kind):
+        return self._one("SELECT * FROM feature_boards WHERE guild_id=? AND kind=?", (guild_id, kind))
+
+    def set_feature_board(self, guild_id, kind, channel_id, message_id, local_date, lang="th"):
+        self._exec(
+            "INSERT INTO feature_boards (guild_id,kind,channel_id,message_id,local_date,lang,updated_at) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(guild_id,kind) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,local_date=excluded.local_date,lang=excluded.lang,updated_at=excluded.updated_at",
+            (guild_id, kind, channel_id, message_id, local_date, lang, _now()),
+        )
+
     def training_insight_rows(self, guild_id, start_ts, end_ts):
         return self._all("SELECT t.id AS training_id,t.start_ts,r.user_id,r.status FROM trainings t LEFT JOIN training_rsvp r ON r.training_id=t.id WHERE t.guild_id=? AND t.start_ts>=? AND t.start_ts<? ORDER BY t.start_ts", (guild_id,start_ts,end_ts))
+
+    def get_feature_board(self, guild_id, kind):
+        return self._one("SELECT * FROM feature_boards WHERE guild_id=? AND kind=?", (guild_id, kind))
+
+    def set_feature_board(self, guild_id, kind, channel_id, message_id, local_date, lang="th"):
+        self._exec(
+            "INSERT INTO feature_boards (guild_id,kind,channel_id,message_id,local_date,lang,updated_at) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(guild_id,kind) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,local_date=excluded.local_date,lang=excluded.lang,updated_at=excluded.updated_at",
+            (guild_id, kind, channel_id, message_id, local_date, lang, _now()),
+        )
+
+    def legacy_insight_rows(self, guild_id, start_ts, end_ts):
+        return {
+            "roster": self._all("SELECT * FROM roster WHERE guild_id=?", (guild_id,)),
+            "trainings": self.training_insight_rows(guild_id, start_ts, end_ts),
+            "fixtures": self._all("SELECT * FROM fixtures WHERE guild_id=? AND start_ts>=? AND start_ts<?", (guild_id, start_ts, end_ts)),
+            "matches": self._all("SELECT * FROM matches WHERE guild_id=? AND created_at>=? AND created_at<?", (guild_id, start_ts, end_ts)),
+            "polls": self._all("SELECT * FROM polls WHERE guild_id=? AND created_at>=? AND created_at<?", (guild_id, start_ts, end_ts)),
+        }
     def set_availability(self, guild_id,user_id,status,note,set_at,active_from,expires_at):
         if status not in ("ready","resting","away"): raise ValueError("invalid status")
         self._exec("INSERT INTO player_availability VALUES (?,?,?,?,?,?,?) ON CONFLICT(guild_id,user_id,active_from) DO UPDATE SET status=excluded.status,note=excluded.note,set_at=excluded.set_at,expires_at=excluded.expires_at", (guild_id,user_id,status,note,set_at,active_from,expires_at))
